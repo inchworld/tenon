@@ -71,17 +71,19 @@ export function source() {
   const [origin, rev] = String(spec).split('#')
   const [actual, commit] = String(url).split('#')
   const installed = json('node_modules/.package-lock.json').packages?.[key]?.resolved
-  const sameRepo = (a, b) =>
-    a === b ||
-    [a, b].every((s) =>
-      /^git\+(https:\/\/github\.com\/|ssh:\/\/git@github\.com\/)inchworld\/tenon\.git$/.test(s),
-    )
+  // npm saves GitHub shorthand in package.json and an SSH URL in the lock,
+  // even when the original install command used a git+https URL.
+  const official = new Set([
+    'github:inchworld/tenon',
+    'git+https://github.com/inchworld/tenon.git',
+    'git+ssh://git@github.com/inchworld/tenon.git',
+  ])
   expect(
-    /^git\+(https|ssh|file):/.test(origin) &&
+    /^git\+(https|ssh|file):/.test(actual) &&
       rev &&
       !['main', 'master', 'HEAD'].includes(rev) &&
       lock?.['']?.dependencies?.[id] === spec &&
-      sameRepo(origin, actual) &&
+      (origin === actual || (official.has(origin) && official.has(actual))) &&
       /^[\da-f]{40}$/.test(commit) &&
       (!/^[\da-f]{7,40}$/.test(rev) || commit.startsWith(rev)) &&
       url === installed &&

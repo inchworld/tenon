@@ -227,3 +227,24 @@ test('D | refuse modified output, recover interrupted swap, guard lock and CLI',
   write(lock, saved)
   check(a)
 })
+
+test('npm GitHub shorthand matches only the official repository and locked SHA', () => {
+  const name = '@inchworld/tenon'
+  const key = 'node_modules/' + name
+  const declaration = b + '/package.json'
+  const lock = b + '/package-lock.json'
+  const hidden = b + '/node_modules/.package-lock.json'
+  const game = json(declaration),
+    resolved = json(lock),
+    installed = json(hidden)
+  game.dependencies[name] = resolved.packages[''].dependencies[name] = 'github:inchworld/tenon#' + second
+  write(declaration, JSON.stringify(game))
+  for (const owner of ['other', 'inchworld']) {
+    installed.packages[key].resolved = resolved.packages[key].resolved =
+      'git+ssh://git@github.com/' + owner + '/tenon.git#' + second
+    write(lock, JSON.stringify(resolved))
+    write(hidden, JSON.stringify(installed))
+    if (owner === 'other') fails(() => check(b), /package-lock/)
+    else check(b)
+  }
+})
