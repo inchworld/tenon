@@ -70,6 +70,21 @@ async function preview() {
     await Promise.all([wait('TENON_READY web 2 Second true'), page.reload()])
     assert.equal(ready.at(-2), muted)
     await click(456, 'TENON_STATE {"music":0.6,"effects":0.4,"muted":false}')
+    for (const [width, height] of [
+      [375, 812],
+      [844, 390],
+      [768, 1024],
+    ]) {
+      const [msg] = await Promise.all([
+        wait('FIT_RESULT ' + width + ' '),
+        page.setViewportSize({ width, height }),
+      ])
+      const v = JSON.parse(msg.text().slice(msg.text().indexOf('{')))
+      assert(
+        v.scale > 0 && v.scale * 750 <= v.right - v.left + 1e-6 && v.scale * 1334 <= v.bottom - v.top + 1e-6,
+      )
+      console.log('Viewport OK', width, height)
+    }
     assert.deepEqual(errors, [])
     console.log('Scene and Prefab OK')
   } finally {

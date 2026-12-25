@@ -1,5 +1,6 @@
 import { _decorator, Component, director, instantiate, Prefab, Label, Node, AudioSource, AudioClip } from 'cc'
 import { createAssets, createUI, TenonView, createAds, platform, share, onForeground } from './tenon-api'
+import { bindViewport, deviceInfo, onEntry, fromSidebar } from './tenon-api'
 import { settings } from './settings'
 import { rewardButton } from './reward'
 import { units } from './units'
@@ -15,6 +16,14 @@ export class Probe extends Component {
   private cleanup: (() => void)[] = []
   private round = { eligible: true }
   async start() {
+    const content = new Node('Layout probe')
+    this.node.addChild(content)
+    this.cleanup.push(
+      bindViewport(content, { width: 750, height: 1334 }, (v) => {
+        console.log('FIT_RESULT', deviceInfo().windowWidth, JSON.stringify(v))
+      }),
+      onEntry((value) => console.log('Sidebar', fromSidebar(value))),
+    )
     const visit = ++visits
     const { audio, toggle } = settings(
       'anonymous',

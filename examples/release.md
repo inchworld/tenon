@@ -1,0 +1,57 @@
+# 小游戏接入速查
+
+只复制 [release.ts](release.ts) 中任务需要的函数，在游戏中统一从 tenon-api 导入。框架不自动申请权限、发奖励、上报数据或重启游戏。宿主接口可能因为权限、基础库版本或平台配置而失败。调用处处理异常，场景退出时注销监听和释放实例。
+
+## 界面和设备
+
+- 在居中的全屏 Canvas 下准备内容节点。UITransform 锚点用 (0, 1)，尺寸与传入的设计宽高一致。不要让 Widget 再覆盖该节点的位置。背景用居中的同级节点。bindViewport 返回清理函数。
+- fitSurface 将引擎左下原点安全区换算到左上原点，再与平台窗口或浏览器 CSS 安全区取交集。胶囊底部额外留 4 个逻辑像素，暂时读不到时先预留 44，再有限次重测。已另外布局的场景可传 avoidCapsule=false。cover 用于铺满背景，edgeOffset 只移动游戏指定的边缘控件。
+- deviceInfo 返回宿主逻辑像素。不要将设计坐标直接传给广告或分享按钮。横竖屏变化时按新窗口重新定位。vibrate 返回是否成功。
+
+## 启动和复访
+
+启动时订阅 onEntry。launchOptions 保留冷启动来源，currentEntry 读取最近一次前台参数。分享参数在 query。Tenon 的抖音构建在 game.js 开头监听 onShow，保存场景脚本加载前到达的事件。仅使用 Creator 面板构建会跳过这一步。
+
+按[抖音侧边栏指南](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/Introduction-for-tech)，先用 hasSidebar 检查入口，点击后调用 openSidebar。只有最新启动参数包含 homepage 和 sidebar_card 时 fromSidebar 才成立。游戏负责入口、奖励资格和防重复。开发者工具可模拟场景 021036，真机再查冷启动和热返回。
+
+## 广告、录屏和榜单
+
+- 两端分别配置广告单元。微信默认使用 [createCustomAd](https://developers.weixin.qq.com/minigame/dev/api/ad/wx.createCustomAd.html) 原生模板，旧广告位显式传 legacy=true。抖音使用 [Banner](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/ad/banner-ad) 和 [插屏](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/ad/interstitial-ad)。Banner 可 show、hide 和 dispose。插屏返回 closed 只表示关闭，只有激励视频 completed 才进入奖励判断。全屏广告期间按需调用 audio.holdForAd，在 finally 中释放。
+- 用户操作后启动 recordGame，录制 5 至 300 秒。stop 或自动结束后从 done 取 clip。用户再次点击时调用 clip.share。[抖音录屏](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/forward/video) 使用本次 videoPath。[微信回放按钮](https://developers.weixin.qq.com/minigame/dev/api/game-recorder/wx.createGameRecorderShareButton.html) 需要传 button 坐标，展示按钮后仍需用户点击，退出时调用返回值的 hide。仅保留最近一次回放，分享片段最多 60 秒。
+- 同一个榜单始终传同一个 key，只提交刷新后的最佳整数分数。抖音把 key 用作 [zoneId](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/open-capacity/game-rank/setImRankData)，用 [getImRankList](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/open-capacity/game-rank/getImRankList) 展示好友榜。微信在游戏中配置 [SubContextView](https://docs.cocos.com/creator/3.8/api/zh/class/SubContextView)，等该节点可见且有尺寸后从点击事件调用 show。授权后开放数据域绘制前十名，好友数据留在子域。Tenon 构建会安装 openDataContext/index.js，已有自定义开放数据域会停止构建以避免覆盖。
+
+## 账号、统计和更新
+
+login 只取一次性 code。[抖音登录](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/open-capacity/log-in/tt-login) 默认在此封装中使用 force=false，可能只返回 anonymousCode。需要账号时在用户操作后调用 login(true)。按游戏实际会话方案在服务端换取身份，不记录临时凭证，不把密钥放进客户端。
+
+Node 服务器按游戏选用[微信换码](../adapters/wechat/login/session.cjs)或[抖音换码](../adapters/douyin/login/session.cjs)。调用 `await exchange({appid, secret}, request.body)`，第一个参数只来自服务端配置。返回的 id 和 anonymous 留在服务端，区分应用、渠道和匿名身份，再由自己的认证系统签发游戏会话。不要记录请求 URL 或把换码原始响应交给客户端。参见[微信 code2Session](https://developers.weixin.qq.com/minigame/dev/api-backend/open-api/login/auth.code2Session.html) 和[抖音小游戏 code2Session](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/server/log-in/code-2-session)。
+
+按平台后台定义事件和字段，获得同意后再调用 reportEvent。返回 true 表示调用已发出。微信使用 [reportEvent](https://developers.weixin.qq.com/minigame/dev/api/data-analysis/wx.reportEvent.html)，抖音使用 [reportAnalytics](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/data-analysis/tt-report-analytics)。启动时订阅 onUpdate，收到 ready 并保存进度、确认重启后再调用 applyUpdate。参考 [抖音更新机制](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/framework/runtime/update-mechanism) 和 [微信小游戏官方声明](https://github.com/wechat-miniprogram/minigame-api-typings)。
+
+## 可选云存档
+
+createCloudSave 接收当前平台的公开环境配置和数据校验函数。只用本地存档时无需部署云服务。下列示例在服务端部署，勿放进 assets。可改用已有的数据库并保留同一接口。
+
+1. [微信云开发](https://docs.cloudbase.net/quick-start/frameworks/wechat-minigame-native) 使用 env 和云函数名 service。函数通过 [getWXContext](https://docs.cloudbase.net/recipes/add-cloud-function-wechat-miniprogram) 获取 OPENID。[抖音云](https://developer.open-douyin.com/docs/resource/zh-CN/developer/tools/cloud/api-reference/cloud-function/client) 使用 env、服务 ID service 和 path（默认 /save），只接受[可信云网关](https://developer.open-douyin.com/docs/resource/zh-CN/developer/tools/cloud/function-service/invoke-sever/login)传递的 X-TT-OPENID。关闭可绕过网关的公网入口，拒绝缺失身份的请求。
+2. [服务端示例](cloud-save.cjs) 提供 MySQL 建表语句和 save 函数。pool 是服务端配置的 mysql2/promise 连接池。owner 使用服务端验证的渠道、应用和玩家标识组合。示例限制单份 JSON 到 64 KiB。根据游戏校验字段并限制写入频率。不要信任请求体中的身份和分数。
+3. 读取发送 `{op:'read',key}`，空档返回 `{revision:0}`。写入发送 `{op:'write',key,revision,value}`，服务端按旧版本条件更新，成功返回 `{revision,value}`，冲突返回 `{conflict:true}`。遇到冲突或写入超时先重新读取，按游戏规则合并。本地存档和云端互不自动覆盖。
+
+```js
+// 微信云函数，cloud 已初始化，pool 只在服务器创建
+exports.main = async (event) => {
+  const { APPID, OPENID } = cloud.getWXContext()
+  if (!APPID || !OPENID) throw Error('Unauthorized')
+  return save(pool, JSON.stringify(['wechat', APPID, OPENID]), event)
+}
+
+// 抖音云受信任的 POST 路由，appId 来自服务端配置
+app.post('/save', async (req, res, next) => {
+  try {
+    const id = req.get('X-TT-OPENID')
+    if (!id || !appId) return res.sendStatus(401)
+    res.json(await save(pool, JSON.stringify(['douyin', appId, id]), req.body))
+  } catch (error) {
+    next(error)
+  }
+})
+```

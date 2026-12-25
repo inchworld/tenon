@@ -1,4 +1,5 @@
 import { driver } from './driver'
+import { claimFullscreen } from '../fullscreen/index'
 import { createScope, type Clock } from '../core/index'
 
 export type RewardedStatus =
@@ -28,7 +29,6 @@ export interface AdDriver {
   create(adUnitId: string): Video | undefined
   reset(video: Video): void
 }
-let busy = false
 let sequence = 0
 
 /** One in-flight request across all services. Timeout is a watchdog, never a reward. */
@@ -54,17 +54,17 @@ export function createAds(
         ...(code ? { code } : {}),
       })
       if (disposed) return Promise.resolve(result('disposed'))
-      if (busy) return Promise.resolve(result('busy'))
       const id = units[placement]
       if (!id || typeof id !== 'string') return Promise.resolve(result('unavailable'))
-      busy = true
+      const unlock = claimFullscreen()
+      if (!unlock) return Promise.resolve(result('busy'))
       return new Promise((resolve) => {
         const scope = createScope(options.clock)
         function finish(status: RewardedStatus, code?: string) {
           if (scope.disposed) return
           scope.dispose()
           abort = undefined
-          busy = false
+          unlock?.()
           resolve(result(status, code))
         }
         function fail(error: unknown) {

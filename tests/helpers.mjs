@@ -74,7 +74,7 @@ export function game(dir, spec, entry) {
   write(dir + '/.gitattributes', '* text=auto eol=lf\n*.wav binary\n')
   write(
     dir + '/.gitignore',
-    '/assets/tenon/\n/assets/tenon.meta\n/node_modules/\n/.tenon/\n/build/\n/temp/\n/library/\n/profiles/\n',
+    '/assets/tenon/\n/assets/tenon.meta\n/node_modules/\n/.tenon/\n/build/\n/releases/\n/temp/\n/library/\n/profiles/\n',
   )
   const readme = fs.readFileSync(pkg + '/README.md', 'utf8')
   write(
@@ -101,6 +101,18 @@ export const api = {
   config: 'loadConfig',
   pool: 'createPool',
   share: 'share',
+  analytics: 'reportEvent',
+  device: 'deviceInfo, onWindowResize, vibrate',
+  viewport: 'bindViewport, edgeOffset, safeViewport, fitSurface, type Design',
+  sidebar: 'hasSidebar, openSidebar, fromSidebar',
+  launch: 'launchOptions, currentEntry, onEntry',
+  update: 'onUpdate, applyUpdate',
+  login: 'login',
+  cloud: 'createCloudSave, type CloudConfig',
+  rank: 'createFriendRank',
+  recording: 'recordGame',
+  interstitial: 'createInterstitial',
+  banner: 'createBanner',
 }
 export const entry = (ids = Object.keys(api)) =>
   ids.map((id) => 'export { ' + api[id] + " } from './tenon/" + id + "/index'\n").join('')

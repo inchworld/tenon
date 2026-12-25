@@ -47,7 +47,7 @@ test('A/B/E | independent npm Git installs, target switches, update, npm ci roll
   assert.match(read(a + '/AGENTS.md'), /tenon-api/)
   write(a + '/assets/Probe.ts', read(pkg + '/tests/creator/Probe.ts'))
   write(a + '/assets/units.ts', 'export const units: Record<string,string> = {}')
-  for (const file of ['start', 'reward', 'settings'])
+  for (const file of ['start', 'reward', 'settings', 'release'])
     write(
       a + '/assets/' + file + '.ts',
       read(source + '/examples/' + file + '.ts').replaceAll(/\.\.\/modules\/\w+\/index/g, './tenon-api'),
@@ -92,13 +92,14 @@ test('A/B/E | independent npm Git installs, target switches, update, npm ci roll
     check(a, target)
     compile(a)
     const plan = current()
+    assert(!Object.keys(plan.files).some((key) => key.endsWith('.cjs')))
     assert.equal(plan.commit, first)
     assert.equal(plan.target, target)
     for (const key of Object.keys(plan.files).filter((k) => k.endsWith('/driver.ts')))
       assert.equal(plan.files[key], digest(source + '/adapters/' + target + '/' + key))
-    const ids = Object.keys(plan.files)
-      .filter((k) => k.endsWith('.meta'))
-      .map((k) => plan.files[k])
+    // Adapters can discover shared dependencies in a different order.
+    // Compare the metadata of each path, including its UUID.
+    const ids = Object.fromEntries(Object.entries(plan.files).filter(([key]) => key.endsWith('.meta')))
     if (!original) original = { ids, files: plan.files }
     assert.deepEqual(ids, original.ids)
     behavior()
@@ -119,8 +120,27 @@ test('A/B/E | independent npm Git installs, target switches, update, npm ci roll
   assert.deepEqual(snapshot(a), before)
   behavior()
   fails(() => bin(a, 'check', 'web', '--out', 'build/web'), /unverified/)
+  fails(() => bin(a, 'pack', 'web'), /unverified/)
 })
 test('C | shared dependency removal, no-op and empty entry', () => {
+  write(api, entry(['viewport']))
+  sync(a, 'wechat')
+  assert.deepEqual(
+    fs
+      .readdirSync(out)
+      .filter((n) => !n.endsWith('.meta'))
+      .sort(),
+    ['bridge', 'core', 'device', 'viewport'],
+  )
+  write(api, entry(['sidebar']))
+  sync(a, 'douyin')
+  assert.deepEqual(
+    fs
+      .readdirSync(out)
+      .filter((n) => !n.endsWith('.meta'))
+      .sort(),
+    ['bridge', 'launch', 'sidebar'],
+  )
   write(api, entry(['lifecycle', 'ads']))
   sync(a)
   assert(fs.existsSync(out + '/core/index.ts'))

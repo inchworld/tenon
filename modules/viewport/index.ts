@@ -1,0 +1,128 @@
+import { sys, view, game, Game, type Node } from 'cc'
+import { deviceInfo, onWindowResize, type DeviceInfo } from '../device/index'
+import { createScope } from '../core/index'
+export interface Design {
+  width: number
+  height: number
+  avoidCapsule?: boolean
+}
+interface Area {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+const valid = (n: number) => Number.isFinite(n) && n > 0
+/** Bounds use a top-left origin. Cocos supplies its safe rectangle from bottom-left. */
+export function fitSurface(
+  design: Design,
+  width: number,
+  height: number,
+  area?: Area,
+  host: DeviceInfo = {},
+) {
+  const { width: dw, height: dh } = design
+  if (!valid(dw) || !valid(dh)) throw RangeError('Invalid design dimensions')
+  if (!valid(width) || !valid(height)) return null
+  let left = 0,
+    right = width,
+    top = 0,
+    bottom = height
+  function intersect(l: number, r: number, t: number, b: number) {
+    const x = Math.max(left, l),
+      y = Math.max(top, t),
+      endX = Math.min(right, r),
+      endY = Math.min(bottom, b)
+    if (endX > x && endY > y) {
+      left = x
+      right = endX
+      top = y
+      bottom = endY
+    }
+  }
+  if (area) intersect(area.x, area.x + area.width, height - area.y - area.height, height - area.y)
+  const w = valid(host.windowWidth ?? 0) ? host.windowWidth! : width,
+    h = valid(host.windowHeight ?? 0) ? host.windowHeight! : height
+  const sx = width / w,
+    sy = height / h,
+    rect = host.safeArea
+  if (rect && rect.left >= 0 && rect.top >= 0 && rect.right <= w && rect.bottom <= h)
+    intersect(rect.left * sx, rect.right * sx, rect.top * sy, rect.bottom * sy)
+  const capsule = design.avoidCapsule === false ? undefined : host.capsuleBottom
+  const pending = capsule !== undefined && !(capsule > 0 && (capsule + 4) * sy < bottom)
+  if (capsule !== undefined) {
+    const inset = pending ? top + 44 * sy : Math.max(top, (capsule + 4) * sy)
+    if (inset < bottom) top = inset
+  }
+  const scale = Math.min((right - left) / dw, (bottom - top) / dh)
+  const x = (left + right - width - dw * scale) / 2,
+    y = (height - top - bottom + dh * scale) / 2
+  return {
+    width,
+    height,
+    left,
+    right,
+    top,
+    bottom,
+    scale,
+    x,
+    y,
+    pending,
+    extra: (bottom - top) / scale - dh,
+    cover: Math.max(width / dw, height / dh),
+  }
+}
+export type Surface = NonNullable<ReturnType<typeof fitSurface>>
+export function edgeOffset(extra: number, limit: number) {
+  return Math.min(Math.max(0, limit), Math.max(0, extra - 60) * 0.3)
+}
+export function safeViewport(design: Design) {
+  const { width, height } = view.getVisibleSize()
+  let area: Area | undefined
+  try {
+    area = sys.getSafeAreaRect(false)
+  } catch {
+    /* No native safe area. */
+  }
+  const frame = view.getFrameSize()
+  const host = deviceInfo()
+  return fitSurface(design, width, height, area, {
+    ...host,
+    windowWidth: host.windowWidth || frame.width,
+    windowHeight: host.windowHeight || frame.height,
+  })
+}
+/** Use a top-left anchored content node under a centered full-screen Canvas. */
+export function bindViewport(root: Node, design: Design, layout?: (surface: Surface) => void) {
+  const scope = createScope()
+  let cancel = () => {}
+  function refresh() {
+    cancel()
+    function fit(step: number) {
+      if (scope.disposed) return
+      const v = safeViewport(design)
+      if (v) {
+        root.setScale(v.scale, v.scale, 1)
+        root.setPosition(v.x, v.y, root.position.z)
+        layout?.(v)
+      }
+      if (!scope.disposed && step < 3 && (!step || !v || v.pending))
+        cancel = scope.after([0, 150, 500][step], () => fit(step + 1))
+    }
+    fit(0)
+  }
+  try {
+    scope.own(onWindowResize(refresh))
+    view.on('canvas-resize', refresh)
+    scope.own(() => view.off('canvas-resize', refresh))
+    game.on(Game.EVENT_SHOW, refresh)
+    scope.own(() => game.off(Game.EVENT_SHOW, refresh))
+    refresh()
+    return () => {
+      scope.dispose()
+    }
+  } catch (error) {
+    scope.dispose()
+    throw error
+  }
+}

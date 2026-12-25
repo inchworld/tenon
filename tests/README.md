@@ -10,6 +10,7 @@
 | C、D | 同一测试覆盖共享依赖、空入口、别名、无变化时间戳、损坏的锁、循环和越界引用、缺失驱动、UUID、旧 Prefab、链接、人工编辑、陌生目录及替换中断。 |
 | G、H | [runtime.test.mjs](runtime.test.mjs) 覆盖逆序清理、资源引用、100 次弹窗、30 次退出、池、静音、隔离、迁移、损坏和未来存档。逐步让候选、备份、活动记录写入及清理失败。旧客户端允许读取已提交的旧版本，禁止覆盖新版本候选。 |
 | I | [hosts.test.mjs](hosts.test.mjs) 在明确注入的 Web 替身和两个真实适配器的伪宿主上测试。完整观看仅认 isEnded 为 true。旧抖音宿主没有可确认的 destroy 时，本次进程停止接受后续请求。微信分享只报 requested。 |
+| 平台和屏幕 | [release.test.mjs](release.test.mjs) 对双端驱动注入伪宿主，覆盖登录、上报、更新、广告互斥、录屏、启动参数、早期复访、榜单和云存档。用模拟 SQL 连接池检查用户隔离和并发版本冲突。屏幕用纯函数和模拟事件检查非对称安全区、旋转、短暂错误尺寸、胶囊及注销。 |
 | L | [session.mjs](session.mjs) 创建已有 Game 和 SettingsPage 的独立工程。npm test 使用 [实际会话差异](session-result.patch) 回放并执行 [行为检查](session-check.mjs)。另有游戏示例 [settings.ts](../examples/settings.ts)。 |
 
 单独复跑 L 用 `npm run session -- --replay`。重新做盲测用 `npm run session`，在输出的 anonymous 目录启动全新 AI 会话，仅给下面一段话。检查新增导出、同步、类型编译、重启、切场景、前后台和广告。这个工程没有预设可视场景，在 Creator 使用回放结果时把 Toggle 绑定到 muteToggle，勾选事件连到 onMuteToggleChanged。初始音乐 0.7、音效 0.35。
@@ -34,13 +35,16 @@ npm run test:browser
 
 ```sh
 npm ci
-node node_modules/@inchworld/tenon/tools/build.mjs wechat config/wechat.json
+npm run tenon -- build wechat config/wechat.json
 npm run tenon -- check wechat --out build/wechat
+npm run tenon -- pack wechat
 ```
 
 抖音把 wechat 换成 douyin。构建命令按同一目标执行 sync、Creator 和记录，控制台见 .tenon/creator.log。核对 .tenon/build-目标.json 的游戏提交、Tenon 提交、配置、全量输入输出摘要、压缩脚本来源和引擎通用字符串。测试在分包中加入另一端 SDK，再验证失败，移除后复检。缺少来源、陌生插件、未验证的启动脚本或额外模板会阻止放行。升级引擎需要重新审阅模板和映射。审计信任本机 Creator、内置构建钩子和本地记录。源码映射只留在受控构建环境，检查不会自动上传或发行。
 
 同步冲突时先备份用户文件，按诊断恢复受管文件和原清单，再执行 sync。中断后同一命令自动恢复，部分输出留在 .tenon/txn-* 以便找回。不要重建 UUID 或只删除清单。需要降级时恢复游戏适配、依赖和锁，保留存档备份，高版本记录用兼容版本读取。
+
+构建测试会解开三个 ZIP，核对启动入口，确认排除了 .map。微信的开放数据域脚本和抖音的提前监听脚本必须与已安装包中对应适配器的源码一致，选择相应模块后才会安装。混入另一端的分包后 check 和 pack 都必须拒绝。浏览器依次切到 375×812、844×390 和 768×1024，验证 750×1334 的内容完整落入安全区。
 
 ## K 的真机步骤
 
@@ -50,10 +54,21 @@ npm run tenon -- check wechat --out build/wechat
 2. 打开声音并触发手势，确认测试音。静音后切场景、切后台、重启、点击 Reward，保持静音。再次开启确认原始音量恢复。
 3. 分别完整观看、提前关闭、连点、切局后迟到、无填充。完整观看仅当前局显示一次 Granted once。额外验证抖音第二广告位切换和销毁失败分支。
 4. 点击 Share，检查宿主实际面板、取消与可确认回调。回前台不能触发成功。分平台记录实际结果，缺少测试资格时保持受阻。
+5. 将[平台示例](../examples/release.md)接到测试游戏的真实入口。检查异形屏、横竖屏、前后台恢复、振动和广告避让。验证 Banner 显隐、插屏关闭、更新提示和保存后重启。到统计后台核对测试事件。
+6. 验证分享 query、抖音侧边栏冷启动和热返回、录屏分享、微信回放按钮、好友授权同意和拒绝、双账号榜单。用真实云环境检查登录换取会话、双账号隔离和双设备同时写档。保存脱敏结果，禁止提交密钥、凭证或好友数据。
 
 接口依据见 [Creator 命令行构建](https://docs.cocos.com/creator/3.8/manual/zh/editor/publish/publish-in-command-line.html)、[微信激励视频](https://developers.weixin.qq.com/minigame/dev/api/ad/wx.createRewardedVideoAd.html)、[微信分享](https://developers.weixin.qq.com/minigame/dev/api/share/wx.shareAppMessage.html)、[抖音激励视频](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/ad/incentive-ads)、[销毁与切换广告位](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/ads/rewarded-video-ad/rewarded-video-ad-destroy) 和 [抖音分享](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/forward/logic)。
 
-## 本次记录
+## 平台扩展验收记录
+
+Windows、Node 24.14.1、npm 11.11.0、Creator 3.8.8。
+
+- npm ci、npm test 通过，37 项检查无跳过。独立游戏回放通过。切换目标按路径核对 .meta 内容，允许不同驱动以不同顺序发现共享依赖。单独引入 viewport 和 sidebar 均只生成所需模块。
+- npm run creator 通过。升级后测试游戏快照 e92b0e936d88af2b124c0a8fc86b8686b138f8b6，Tenon 测试快照 966fc03936446d0f66af71b6ea718fe888c3268b。Web、微信、抖音分别核对构建目录下的 64、71、66 个文件及目录。两个小游戏目标都拒绝了混入另一平台的分包。解压后分别有 33、38、35 个文件，未包含 .map 或服务端换码代码。测试工程使用占位 AppID 和空广告位。
+- npm run test:browser 通过。共享浏览器隔离、场景切换、旧 Prefab、静音、重启和三种窗口尺寸均通过。
+- 平台回调、服务器换码、SQL 连接池和开放数据域使用替身测试。没有部署云服务、登录真实账号或执行 K 的真机检查。平台审核、投放和数据到账仍需对应游戏复验。
+
+## 早期验收记录（扩展前）
 
 Windows、Node 24.12.0、npm 11.6.2、Git 2.49.0、Creator 3.8.8。临时仓库的提交仅标识本次运行，每次重跑会变化。
 

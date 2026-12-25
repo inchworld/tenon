@@ -1,5 +1,6 @@
 import path from 'node:path'
 import fs from 'node:fs'
+import { unzipSync } from 'fflate'
 import { spawnSync } from 'node:child_process'
 import { temp, snapshots, game, entry, npm, git, commit } from './helpers.mjs'
 import { pkg, write, json, read, digest } from '../tools/files.mjs'
@@ -91,11 +92,19 @@ const before = digest(assets + 'resources/Panel.prefab')
 function build(dir, target) {
   const result = spawnSync(
     process.execPath,
-    ['node_modules/@inchworld/tenon/tools/build.mjs', target, 'config/' + target + '.json'],
+    ['node_modules/@inchworld/tenon/tools/tenon.mjs', 'build', target, 'config/' + target + '.json'],
     { cwd: dir, stdio: 'inherit' },
   )
   assert.equal(result.status, 0)
   console.log(npm(dir, 'run', 'tenon', '--', 'check', target, '--out', 'build/' + target))
+  console.log(npm(dir, 'run', 'tenon', '--', 'pack', target))
+  const file = fs.readdirSync(dir + '/releases').find((name) => name.startsWith(target + '-'))
+  assert(file)
+  const zip = unzipSync(fs.readFileSync(dir + '/releases/' + file))
+  assert(zip[target === 'web' ? 'index.html' : 'game.js'])
+  assert(!Object.keys(zip).some((key) => key.endsWith('.map')))
+  assert.equal(!!zip['openDataContext/index.js'], target === 'wechat')
+  if (target === 'douyin') assert(Buffer.from(zip['game.js']).toString().includes('__tenonEntry'))
   if (target === 'web') {
     const preview = spawnSync(process.execPath, [pkg + '/tests/preview.cjs', dir + '/build/web'], {
       stdio: 'inherit',
@@ -123,6 +132,7 @@ for (const target of ['web', 'wechat', 'douyin']) {
   if (target !== 'web') {
     const foreign = dir + '/build/' + target + '/subpackages/extra/sdk.js'
     write(foreign, target === 'wechat' ? 'tt.onShow(cb)' : 'wx.onShow(cb)')
+    assert.throws(() => npm(dir, 'run', 'tenon', '--', 'pack', target), /extra|subpackages/)
     assert.throws(
       () => npm(dir, 'run', 'tenon', '--', 'check', target, '--out', 'build/' + target),
       /extra|subpackages/,

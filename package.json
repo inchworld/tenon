@@ -26,6 +26,7 @@
     "session": "node tests/session.mjs"
   },
   "dependencies": {
+    "fflate": "0.8.4",
     "typescript": "5.9.3"
   },
   "devDependencies": {

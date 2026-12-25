@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
-import { json, read, digest, hash, stat, inventory, compare, write, expect, slash } from './files.mjs'
+import { json, read, digest, hash, stat, inventory, compare, write, expect, slash, pkg } from './files.mjs'
 
 export const platforms = { web: 'web-desktop', wechat: 'wechatgame', douyin: 'bytedance-mini-game' }
 const report = (target) => '.tenon/build-' + target + '.json'
@@ -34,7 +34,40 @@ const templates = {
     'game.js': 'e6d44d0f0d996f567a1b2b0df63e8b349ea141c543a72bc41453bd732b81806f',
   },
 }
+// Only include pinned host scripts for capabilities selected by this game's entry.
+function extras(plan) {
+  const early =
+    plan.target === 'douyin' && plan.files['launch/driver.ts']
+      ? normalize(read(pkg + '/adapters/douyin/launch/early.js')).trim() + '\n'
+      : ''
+  const rank =
+    plan.target === 'wechat' && plan.files['rank/driver.ts']
+      ? normalize(read(pkg + '/adapters/wechat/rank/open.js'))
+      : ''
+  return { early, rank }
+}
+export function installExtras(out, plan) {
+  const { early, rank } = extras(plan)
+  if (early) {
+    const script = out + '/game.js'
+    expect(
+      stat(script)?.isFile() && hash(normalize(read(script))) === templates.douyin['game.js'],
+      'Unexpected launch template',
+    )
+    write(script, early + read(script))
+  }
+  if (rank) {
+    const config = out + '/game.json'
+    expect(stat(config)?.isFile(), 'Missing game.json')
+    const data = json(config)
+    expect(!data.openDataContext && !stat(out + '/openDataContext'), 'Open data domain already configured')
+    data.openDataContext = 'openDataContext'
+    write(config, JSON.stringify(data, null, 2))
+    write(out + '/openDataContext/index.js', rank)
+  }
+}
 function trace(out, plan, files, bridge) {
+  const { early, rank } = extras(plan)
   const target = plan.target
   const settings = json(out + '/src/settings.json')
   expect(
@@ -57,6 +90,11 @@ function trace(out, plan, files, bridge) {
   if (target !== 'web') {
     const config = json(out + '/project.config.json')
     const game = json(out + '/game.json')
+    if (rank)
+      expect(
+        game.openDataContext === 'openDataContext' && files['openDataContext/index.js'],
+        'Missing rank domain',
+      )
     expect(
       (target === 'wechat') === (config.compileType === 'game'),
       out + ': project.config.json does not match ' + target,
@@ -92,8 +130,16 @@ function trace(out, plan, files, bridge) {
       continue
     }
     const code = read(file)
+    if (rank && rel === 'openDataContext/index.js') {
+      expect(normalize(code) === rank, 'Unexpected open data script')
+      continue
+    }
     if (bootstrap[rel]) {
       let template = normalize(code)
+      if (early && rel === 'game.js') {
+        expect(template.startsWith(early), 'Missing early entry listener')
+        template = template.slice(early.length)
+      }
       // The built-in WeChat bridge writes a per-build policy. The build record
       // retains the complete file digest, including this dynamic section.
       if (rel === 'game.js' && target === 'wechat' && bridge && files['.runtime-bridge/config.snapshot.json'])
@@ -219,4 +265,5 @@ export function checkOutput(out, plan) {
     'entries. Engine host strings:',
     built.engineStrings.join(', ') || 'none',
   )
+  return built
 }
