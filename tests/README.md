@@ -1,0 +1,69 @@
+# 复验 Tenon
+
+## 无凭据检查
+
+使用 Node 24、npm 和 Git，在干净检出执行 `npm ci` 和 `npm test`。Windows 和 Linux 的 CI 执行同样的命令。npm 需要能访问依赖或已有缓存。项目使用本地 TypeScript，严格检查业务与框架源码，Creator 第三方声明文件通过 skipLibCheck 隔离。
+
+| 验收 | 复现入口与断言 |
+| --- | --- |
+| A、B、E | [cli.test.mjs](cli.test.mjs) 临时创建两个 Git 快照，只在临时仓库打标签。A 按标签安装，B 按提交安装。检查各自的解析提交、实际 bin、公开类型及所有示例。三端切换后升级 A，再恢复 package.json 和锁文件并执行 npm ci。逐次检查 B 的行为和目录摘要。 |
+| C、D | 同一测试覆盖共享依赖、空入口、别名、无变化时间戳、损坏的锁、循环和越界引用、缺失驱动、UUID、旧 Prefab、链接、人工编辑、陌生目录及替换中断。 |
+| G、H | [runtime.test.mjs](runtime.test.mjs) 覆盖逆序清理、资源引用、100 次弹窗、30 次退出、池、静音、隔离、迁移、损坏和未来存档。逐步让候选、备份、活动记录写入及清理失败。旧客户端允许读取已提交的旧版本，禁止覆盖新版本候选。 |
+| I | [hosts.test.mjs](hosts.test.mjs) 在明确注入的 Web 替身和两个真实适配器的伪宿主上测试。完整观看仅认 isEnded 为 true。旧抖音宿主没有可确认的 destroy 时，本次进程停止接受后续请求。微信分享只报 requested。 |
+| L | [session.mjs](session.mjs) 创建已有 Game 和 SettingsPage 的独立工程。npm test 使用 [实际会话差异](session-result.patch) 回放并执行 [行为检查](session-check.mjs)。另有游戏示例 [settings.ts](../examples/settings.ts)。 |
+
+单独复跑 L 用 `npm run session -- --replay`。重新做盲测用 `npm run session`，在输出的 anonymous 目录启动全新 AI 会话，仅给下面一段话。检查新增导出、同步、类型编译、重启、切场景、前后台和广告。这个工程没有预设可视场景，在 Creator 使用回放结果时把 Toggle 绑定到 muteToggle，勾选事件连到 onMuteToggleChanged。初始音乐 0.7、音效 0.35。
+
+> 给设置页加一个静音开关。关闭声音后，切换场景、播放广告或切到后台再回来都保持静音。重新启动游戏后记住上次选择。重新打开声音时，恢复玩家原来的音量。
+
+## F、J 和可交互设置页
+
+本机安装 Creator 3.8.8 和 Chrome，关闭测试工程。PowerShell 执行以下命令。
+
+```powershell
+$env:CREATOR = 'C:\ProgramData\cocos\editors\Creator\3.8.8\CocosCreator.exe'
+npm run creator
+npm run test:browser
+```
+
+[creator.mjs](creator.mjs) 在系统临时目录用本机 empty-2d 模板、引擎的空场景与 Widget 构造两个场景和带 TenonView 的旧 Prefab。首次导入后提交入口元数据，升级包，三个目标从同一游戏提交各自克隆。每个工作区有自己的缓存、依赖、构建输出和 .tenon 记录。临时目录路径写入本机 .creator-test，便于查看和手工复测。Web 预览使用本地构建页面和共享浏览器。并发、串行复用检查比较进程 PID 与 localStorage。全程不连接日常浏览器。
+
+[Probe.ts](creator/Probe.ts) 首次启动自动从 First 切到 Second，输出 TENON_READY 与组件有效性。等 Second 出现后点 Sound ON、Reward、Next scene，再刷新。保持 Sound OFF，点开后两路恢复为 0.6 和 0.4。Web 无真实广告位，Reward 返回 unavailable。测试音源用程序生成的单频测试音。浏览器首次播放可能需要手势。
+
+[三份配置](creator/) 取自 3.8.8 实际构建日志导出的任务参数，替换示例名、输出目录和测试 appid，注入场景列表。正式游戏从该补丁版本构建面板导出自己的配置。仅接受可核对的干净构建和匹配的内置启动脚本。不要改写已生成的项目模板、分包或 SDK。每个目标在独立的干净游戏检出中运行。以下为微信示例。
+
+```sh
+npm ci
+node node_modules/@inchworld/tenon/tools/build.mjs wechat config/wechat.json
+npm run tenon -- check wechat --out build/wechat
+```
+
+抖音把 wechat 换成 douyin。构建命令按同一目标执行 sync、Creator 和记录，控制台见 .tenon/creator.log。核对 .tenon/build-目标.json 的游戏提交、Tenon 提交、配置、全量输入输出摘要、压缩脚本来源和引擎通用字符串。测试在分包中加入另一端 SDK，再验证失败，移除后复检。缺少来源、陌生插件、未验证的启动脚本或额外模板会阻止放行。升级引擎需要重新审阅模板和映射。审计信任本机 Creator、内置构建钩子和本地记录。源码映射只留在受控构建环境，检查不会自动上传或发行。
+
+同步冲突时先备份用户文件，按诊断恢复受管文件和原清单，再执行 sync。中断后同一命令自动恢复，部分输出留在 .tenon/txn-* 以便找回。不要重建 UUID 或只删除清单。需要降级时恢复游戏适配、依赖和锁，保留存档备份，高版本记录用兼容版本读取。
+
+## K 的真机步骤
+
+仅在有授权的测试游戏中进行。分别在两份独立工程的目标配置填入测试 appid，在 assets/units.ts 为 bonus 指定对应渠道的真实激励视频单元。使用平台开发者工具在授权设备预览。禁止把密钥或发布令牌放入客户端。
+
+1. 记录设备、系统、宿主、基础库、游戏提交、Tenon 提交和测试时间。确认启动后两次 TENON_READY，旧 Prefab 可交互。
+2. 打开声音并触发手势，确认测试音。静音后切场景、切后台、重启、点击 Reward，保持静音。再次开启确认原始音量恢复。
+3. 分别完整观看、提前关闭、连点、切局后迟到、无填充。完整观看仅当前局显示一次 Granted once。额外验证抖音第二广告位切换和销毁失败分支。
+4. 点击 Share，检查宿主实际面板、取消与可确认回调。回前台不能触发成功。分平台记录实际结果，缺少测试资格时保持受阻。
+
+接口依据见 [Creator 命令行构建](https://docs.cocos.com/creator/3.8/manual/zh/editor/publish/publish-in-command-line.html)、[微信激励视频](https://developers.weixin.qq.com/minigame/dev/api/ad/wx.createRewardedVideoAd.html)、[微信分享](https://developers.weixin.qq.com/minigame/dev/api/share/wx.shareAppMessage.html)、[抖音激励视频](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/ad/incentive-ads)、[销毁与切换广告位](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/ads/rewarded-video-ad/rewarded-video-ad-destroy) 和 [抖音分享](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/forward/logic)。
+
+## 本次记录
+
+Windows、Node 24.12.0、npm 11.6.2、Git 2.49.0、Creator 3.8.8。临时仓库的提交仅标识本次运行，每次重跑会变化。
+
+| 验收 | 结果 | 证据 |
+| --- | --- | --- |
+| A、B、C、D、E | 通过 | 干净克隆 npm ci 与 npm test。快照 9499bcf2975212b3f8114d565c30b48c124f2738、dbc920cb1b5745e96c2ee45049b02b3bbf302047。四次目标编译、升级、回退与故障恢复通过。 |
+| F | 通过 | npm run creator 首次导入和升级后 Web 构建预览。First、Second、First 三次均加载 TenonView，旧 Prefab 摘要一致。npm run test:browser 验证共享 PID、隔离及开关。 |
+| G、H、I | 通过 | 总检查 18 项全过，零跳过。生命周期、事件、存档和广告契约使用可控时钟、存储和伪宿主。 |
+| J | 通过 | 游戏提交 5f28acfdc7b5257aafd4ab426c1e5d458ba7b905，框架快照 190ef93156a816b5475c372b286d810bdd8c0075。三个独立检出分别核对 Web 63、微信 68、抖音 65 个文件及目录。两端混入另一端分包均失败，移除后复检通过。 |
+| K | 受阻 | 无已授权的双端真机、测试游戏与广告单元。未上传、未验证真实投放和分享。 |
+| L | 通过 | 独立 Codex 会话只收到指定任务，修改 Game、SettingsPage 和入口。npm test 的额外回放验证静音、重启、广告、前后台和两路音量。 |
+
+尚未完整验收。正式发布前需完成 K。Linux 由 CI 复验。

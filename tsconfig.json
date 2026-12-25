@@ -1,9 +1,17 @@
 {
   "compilerOptions": {
-    "target": "ES2020", "module": "commonjs", "strict": true,
-    "experimentalDecorators": true, "types": ["@cocos/creator-types/engine"],
-    "rootDirs": ["modules", "adapters/web", "adapters/wechat", "adapters/douyin"], "skipLibCheck": true
+    "target": "ES2020",
+    "module": "commonjs",
+    "strict": true,
+    "experimentalDecorators": true,
+    "types": ["@cocos/creator-types/engine"],
+    "rootDirs": [
+      "modules",
+      "adapters/web",
+      "adapters/wechat",
+      "adapters/douyin"
+    ],
+    "skipLibCheck": true
   },
   "include": ["modules", "adapters", "examples"]
 }
-
