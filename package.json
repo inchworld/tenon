@@ -1,0 +1,36 @@
+{
+  "name": "@inchworld/tenon",
+  "version": "0.1.0",
+  "description": "Modular Cocos Creator 3.8 runtime and Git project sync",
+  "license": "MIT",
+  "repository": "github:inchworld/tenon",
+  "bin": {
+    "tenon": "./tools/tenon.mjs"
+  },
+  "files": [
+    "modules",
+    "adapters",
+    "tools/*.mjs",
+    "examples",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "modules.meta"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "tsc --noEmit && node --test tests/*.test.mjs && node tests/session.mjs --replay",
+    "test:browser": "node tests/browser-reuse.cjs && node tests/preview.cjs",
+    "creator": "node tests/creator.mjs",
+    "session": "node tests/session.mjs"
+  },
+  "dependencies": {
+    "typescript": "5.9.3"
+  },
+  "devDependencies": {
+    "@cocos/creator-types": "3.8.8",
+    "playwright-core": "1.66.1",
+    "prettier": "^3.6.2"
+  }
+}

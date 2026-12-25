@@ -1,0 +1,66 @@
+{
+  "platform": "bytedance-mini-game",
+  "sourceMaps": true,
+  "outputName": "douyin",
+  "taskName": "douyin",
+  "buildMode": "normal",
+  "mainBundleCompressionType": "merge_dep",
+  "packages": {
+    "bytedance-mini-game": {
+      "buildOpenDataContextTemplate": "",
+      "appid": "testappId",
+      "orientation": "portrait",
+      "physX": {
+        "use": "project",
+        "notPackPhysXLibs": false,
+        "multiThread": false,
+        "subThreadCount": 1,
+        "epsilon": 0.001
+      },
+      "devToolsLaunchMethod": "lite",
+      "separateEngine": false
+    }
+  },
+  "name": "anonymous",
+  "server": "",
+  "engineModulesConfigKey": "defaultConfig",
+  "buildPath": "project://build",
+  "debug": false,
+  "mangleProperties": false,
+  "md5Cache": false,
+  "skipCompressTexture": false,
+  "overwriteProjectSettings": {
+    "macroConfig": {
+      "cleanupImageCache": "inherit-project-setting"
+    },
+    "includeModules": {
+      "physics": "inherit-project-setting",
+      "physics-2d": "inherit-project-setting",
+      "gfx-webgl2": "off"
+    }
+  },
+  "nativeCodeBundleMode": "both",
+  "polyfills": {
+    "asyncFunctions": false
+  },
+  "experimentalEraseModules": false,
+  "startSceneAssetBundle": false,
+  "bundleConfigs": [],
+  "inlineEnum": true,
+  "useBuiltinServer": false,
+  "md5CacheOptions": {
+    "excludes": [],
+    "includes": [],
+    "replaceOnly": [],
+    "handleTemplateMd5Link": true
+  },
+  "mainBundleIsRemote": false,
+  "useSplashScreen": true,
+  "bundleCommonChunk": false,
+  "packAutoAtlas": true,
+  "wasmCompressionMode": false,
+  "binGroupConfig": {
+    "threshold": 16,
+    "enable": false
+  }
+}

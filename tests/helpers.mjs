@@ -1,0 +1,106 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import { execFileSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
+import { pkg, json, write } from '../tools/files.mjs'
+export const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tenon-'))
+export const git = (cwd, ...args) =>
+  execFileSync('git', ['-c', 'core.safecrlf=false', ...args], { cwd, encoding: 'utf8' }).trim()
+export function npm(cwd, ...args) {
+  return execFileSync(process.execPath, [process.env.npm_execpath, ...args], {
+    cwd,
+    encoding: 'utf8',
+    windowsHide: true,
+    stdio: 'pipe',
+    env: {
+      ...process.env,
+      npm_config_audit: 'false',
+      npm_config_fund: 'false',
+      npm_config_prefer_offline: 'true',
+    },
+  }).trim()
+}
+export function commit(repo, label) {
+  git(repo, 'add', '-A')
+  git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', label)
+  return git(repo, 'rev-parse', 'HEAD')
+}
+export function snapshots(root) {
+  const repo = root + '/source'
+  fs.mkdirSync(repo)
+  for (const name of [
+    'adapters',
+    'modules',
+    'modules.meta',
+    'tools',
+    'examples',
+    'package.json',
+    'README.md',
+    'AGENTS.md',
+    'CLAUDE.md',
+    'LICENSE',
+    '.gitattributes',
+  ])
+    fs.cpSync(pkg + '/' + name, repo + '/' + name, { recursive: true })
+  git(repo, 'init', '-q')
+  git(repo, 'config', 'core.safecrlf', 'false')
+  git(repo, 'add', '-A')
+  git(repo, 'update-index', '--chmod=+x', 'tools/tenon.mjs')
+  const first = commit(repo, 'first')
+  git(repo, 'tag', 'v1.0.0')
+  fs.appendFileSync(repo + '/modules/core/index.ts', '\nexport const revision = 2\n')
+  const second = commit(repo, 'second')
+  console.log('Git snapshots', first, second)
+  return { repo, first, second, url: 'git+' + pathToFileURL(repo).href + '#' }
+}
+export function game(dir, spec, entry) {
+  fs.mkdirSync(dir + '/assets', { recursive: true })
+  write(
+    dir + '/package.json',
+    JSON.stringify(
+      {
+        name: 'anonymous',
+        uuid: '5377feac-ee1d-4323-aa76-53841338e3ae',
+        creator: { version: '3.8.8' },
+        scripts: { tenon: 'tenon' },
+        dependencies: { '@inchworld/tenon': spec },
+      },
+      null,
+      2,
+    ),
+  )
+  write(dir + '/assets/tenon-api.ts', entry)
+  write(dir + '/.gitattributes', '* text=auto eol=lf\n*.wav binary\n')
+  write(
+    dir + '/.gitignore',
+    '/assets/tenon/\n/assets/tenon.meta\n/node_modules/\n/.tenon/\n/build/\n/temp/\n/library/\n/profiles/\n',
+  )
+  const readme = fs.readFileSync(pkg + '/README.md', 'utf8')
+  write(
+    dir + '/AGENTS.md',
+    'Keep existing game rules.\n' +
+      (readme.match(/## Tenon\r?\n- [\s\S]*?(?=\r?\n\x60\x60\x60)/)?.[0] ?? '## Tenon'),
+  )
+  write(dir + '/CLAUDE.md', '@AGENTS.md\n')
+  npm(dir, 'install')
+  console.log(
+    'Resolved',
+    json(dir + '/package-lock.json').packages['node_modules/@inchworld/tenon'].resolved.split('#')[1],
+  )
+}
+export const api = {
+  core: 'createScope, createEvents, realClock',
+  storage: 'createStorage',
+  asset: 'createAssets',
+  audio: 'createAudio, type Volumes',
+  ads: 'createAds, type RewardedAds, type RewardedResult',
+  lifecycle: 'onForeground',
+  platform: 'platform',
+  ui: 'createUI, TenonView',
+  config: 'loadConfig',
+  pool: 'createPool',
+  share: 'share',
+}
+export const entry = (ids = Object.keys(api)) =>
+  ids.map((id) => 'export { ' + api[id] + " } from './tenon/" + id + "/index'\n").join('')

@@ -1,0 +1,229 @@
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { temp, snapshots, game, entry, npm } from './helpers.mjs'
+import { write, read, json, digest, inventory, pkg } from '../tools/files.mjs'
+import { shortId } from '../tools/sync.mjs'
+const bin = (cwd, ...args) => npm(cwd, 'run', 'tenon', '--', ...args)
+const sync = (cwd, target = 'web') => bin(cwd, 'sync', target)
+const check = (cwd, target = 'web') => bin(cwd, 'check', target)
+function fails(fn, pattern) {
+  assert.throws(fn, (error) => {
+    assert.match(String(error.stderr), pattern)
+    return error.status !== 0
+  })
+}
+const root = temp()
+after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }))
+const { first, second, url } = snapshots(root)
+const a = root + '/a',
+  b = root + '/b'
+const source = a + '/node_modules/@inchworld/tenon'
+const api = a + '/assets/tenon-api.ts'
+const out = a + '/assets/tenon'
+const manifest = a + '/.tenon/manifest.json'
+const current = () => json(manifest)
+const packageFiles = ['/package.json', '/package-lock.json']
+const snapshot = (dir) => [
+  ...packageFiles.map((f) => digest(dir + f)),
+  inventory(dir + '/assets'),
+  inventory(dir + '/.tenon'),
+]
+function compile(dir) {
+  execFileSync(
+    process.execPath,
+    [dir + '/node_modules/typescript/bin/tsc', '--project', dir + '/tsconfig.json'],
+    { cwd: dir, encoding: 'utf8' },
+  )
+}
+test('A/B/E | independent npm Git installs, target switches, update, npm ci rollback', () => {
+  game(a, url + 'v1.0.0', entry())
+  game(b, url + second, entry(['core']))
+  npm(a, 'install', '-D', '@cocos/creator-types@3.8.8')
+  for (const file of ['README.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'examples/start.ts'])
+    assert(fs.existsSync(source + '/' + file))
+  assert.match(read(a + '/AGENTS.md'), /tenon-api/)
+  write(a + '/assets/Probe.ts', read(pkg + '/tests/creator/Probe.ts'))
+  write(a + '/assets/units.ts', 'export const units: Record<string,string> = {}')
+  for (const file of ['start', 'reward', 'settings'])
+    write(
+      a + '/assets/' + file + '.ts',
+      read(source + '/examples/' + file + '.ts').replaceAll(/\.\.\/modules\/\w+\/index/g, './tenon-api'),
+    )
+  write(
+    a + '/tsconfig.json',
+    JSON.stringify({
+      compilerOptions: {
+        experimentalDecorators: true,
+        types: ['@cocos/creator-types/engine'],
+        strict: true,
+        skipLibCheck: true,
+        target: 'ES2020',
+        module: 'commonjs',
+        outDir: 'dist',
+      },
+      include: ['assets'],
+    }),
+  )
+  sync(b)
+  const baseline = snapshot(b)
+  const behavior = () => {
+    check(b)
+    assert.deepEqual(snapshot(b), baseline)
+    assert.equal(
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          "import {revision,createScope} from './assets/tenon/core/index.ts';console.log(revision,createScope().disposed)",
+        ],
+        { cwd: b, encoding: 'utf8', stdio: 'pipe' },
+      ).trim(),
+      '2 false',
+    )
+  }
+  behavior()
+  let original
+  for (const target of ['web', 'wechat', 'douyin', 'web']) {
+    sync(a, target)
+    check(a, target)
+    compile(a)
+    const plan = current()
+    assert.equal(plan.commit, first)
+    assert.equal(plan.target, target)
+    for (const key of Object.keys(plan.files).filter((k) => k.endsWith('/driver.ts')))
+      assert.equal(plan.files[key], digest(source + '/adapters/' + target + '/' + key))
+    const ids = Object.keys(plan.files)
+      .filter((k) => k.endsWith('.meta'))
+      .map((k) => plan.files[k])
+    if (!original) original = { ids, files: plan.files }
+    assert.deepEqual(ids, original.ids)
+    behavior()
+  }
+  const before = snapshot(a)
+  const saved = packageFiles.map((f) => read(a + f))
+  npm(a, 'install', '@inchworld/tenon@' + url + second)
+  sync(a, 'wechat')
+  check(a, 'wechat')
+  assert.equal(current().commit, second)
+  assert.notEqual(current().files['core/index.ts'], original.files['core/index.ts'])
+  behavior()
+  packageFiles.forEach((f, i) => write(a + f, saved[i]))
+  npm(a, 'ci')
+  sync(a)
+  check(a)
+  compile(a)
+  assert.deepEqual(snapshot(a), before)
+  behavior()
+  fails(() => bin(a, 'check', 'web', '--out', 'build/web'), /unverified/)
+})
+test('C | shared dependency removal, no-op and empty entry', () => {
+  write(api, entry(['lifecycle', 'ads']))
+  sync(a)
+  assert(fs.existsSync(out + '/core/index.ts'))
+  write(api, "export type { RewardedAds as Ads } from './tenon/ads/index'\n")
+  sync(a)
+  check(a)
+  assert(!fs.existsSync(out + '/lifecycle'))
+  assert(fs.existsSync(out + '/core/index.ts'))
+  const stamp = fs.statSync(out + '/core/index.ts').mtimeMs
+  const time = fs.statSync(manifest).mtimeMs
+  sync(a)
+  assert.equal(fs.statSync(out + '/core/index.ts').mtimeMs, stamp)
+  assert.equal(fs.statSync(manifest).mtimeMs, time)
+  write(api, '')
+  sync(a)
+  check(a)
+  assert(!fs.existsSync(out))
+  assert(!fs.existsSync(out + '.meta'))
+  fs.mkdirSync(out)
+  fails(() => sync(a), /unmanaged/)
+  fs.rmdirSync(out)
+})
+test('D | AST errors, import boundaries, cycles, missing adapter and UUID conflicts', () => {
+  write(api, entry())
+  sync(a)
+  const before = inventory(out)
+  const linked = out + '/linked'
+  fs.symlinkSync(source, linked, process.platform === 'win32' ? 'junction' : 'dir')
+  fails(() => sync(a), /symbolic link/)
+  fs.unlinkSync(linked)
+  for (const line of [
+    "export * from './tenon/core/index'",
+    "export { typo } from './tenon/core/index'",
+    "export { bad } from './tenon/no/index'",
+    "export { x } from '../bad'",
+    "const name = import('a'+x)",
+    'export {',
+  ]) {
+    write(api, line)
+    fails(() => sync(a), /tenon-api.ts[:(]1/)
+    assert.deepEqual(inventory(out), before)
+  }
+  write(api, entry())
+  const core = source + '/modules/core/index.ts'
+  const orig = read(core)
+  for (const [line, re] of [
+    ["import '../ads/index'", /core -> ads -> core|ads -> core -> ads/],
+    ["import '../../other'", /Forbidden/],
+    ["import 'node:fs'", /Forbidden/],
+    ["import { typo } from '../config/index'", /typo/],
+    ['wx.getSystemInfo()', /Host/],
+  ]) {
+    write(core, orig + '\n' + line)
+    fails(() => sync(a), re)
+    write(core, orig)
+  }
+  const driver = source + '/adapters/douyin/ads/driver.ts'
+  fs.renameSync(driver, driver + '.bak.ts')
+  fails(() => sync(a, 'douyin'), /Missing douyin/)
+  fs.renameSync(driver + '.bak.ts', driver)
+  write(api + '.meta', read(out + '/core/index.ts.meta'))
+  fails(() => sync(a), /UUID conflict/)
+  fs.unlinkSync(api + '.meta')
+  const illegal = a + '/assets/bad.ts'
+  for (const line of ["import './tenon/ads/index'", "import '@inchworld/tenon'", 'tt.onShow(fn)']) {
+    write(illegal, line)
+    fails(() => check(a), /tenon-api|Host/)
+  }
+  fs.unlinkSync(illegal)
+  const scene = a + '/assets/old.prefab'
+  write(scene, JSON.stringify({ __type__: shortId(json(out + '/ui/view.ts.meta').uuid) }))
+  write(api, entry(['core']))
+  fails(() => sync(a), /old.prefab still references/)
+  write(api, entry())
+  fs.unlinkSync(scene)
+  assert.deepEqual(inventory(out), before)
+})
+test('D | refuse modified output, recover interrupted swap, guard lock and CLI', () => {
+  const before = inventory(out)
+  for (const file of [out + '/stranger', out + '/core/index.ts', out + '/core.meta']) {
+    const old = fs.existsSync(file) ? read(file) : null
+    write(file, 'custom')
+    fails(() => sync(a), /expected/)
+    assert.equal(read(file), 'custom')
+    if (old === null) fs.unlinkSync(file)
+    else write(file, old)
+  }
+  const dir = '.tenon/txn-' + randomUUID()
+  fs.mkdirSync(a + '/' + dir)
+  fs.renameSync(out, a + '/' + dir + '/old0')
+  write(out + '/partial', 'interrupted')
+  write(a + '/.tenon/pending.json', JSON.stringify({ dir, had: [true, true, true] }))
+  fails(() => check(a), /Interrupted/)
+  assert.equal(read(out + '/partial'), 'interrupted')
+  sync(a)
+  assert.deepEqual(inventory(out), before)
+  fails(() => check(a, 'douyin'), /expected/)
+  fails(() => bin(a, 'sync', 'web', 'foo'), /Usage/)
+  fails(() => bin(a, 'sync', 'other'), /Expected/)
+  const lock = a + '/package-lock.json',
+    saved = read(lock)
+  write(lock, saved.replaceAll(first, second))
+  fails(() => check(a), /lock/)
+  write(lock, saved)
+  check(a)
+})

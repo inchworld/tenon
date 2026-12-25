@@ -1,0 +1,116 @@
+import type { AudioClip, AudioSource } from 'cc'
+import { onForeground } from '../lifecycle/index'
+type Channel = Pick<AudioSource, 'volume' | 'clip' | 'loop' | 'play' | 'pause' | 'stop'>
+export interface Volumes {
+  music: number
+  effects: number
+  muted: boolean
+}
+function volume(n: number) {
+  if (!(n >= 0 && n <= 1)) throw RangeError('Volume must be 0..1')
+  return n
+}
+/** Supply two distinct game-owned sources without playOnAwake. One interruptible effect channel. */
+export function createAudio(
+  music: Channel,
+  effects: Channel,
+  initial: Partial<Volumes> = {},
+  subscribe = onForeground,
+) {
+  if (music === effects) throw Error('Use separate audio sources')
+  let muted = initial.muted ?? false,
+    m = volume(initial.music ?? 1),
+    s = volume(initial.effects ?? 1)
+  let foreground = true,
+    paused = false,
+    ads = 0,
+    disposed = false
+  let wanted = false,
+    playing = false,
+    effect = false
+  const audible = () => !disposed && foreground && !paused && !ads && !muted
+  function stopEffect() {
+    if (effect) effects.stop()
+    effect = false
+  }
+  function update() {
+    if (disposed) return
+    music.volume = muted ? 0 : m
+    effects.volume = muted ? 0 : s
+    const next = audible() && wanted
+    if (!audible()) stopEffect()
+    if (next !== playing) {
+      if (next) music.play()
+      else music.pause()
+      playing = next
+    }
+  }
+  const off = subscribe((shown) => {
+    foreground = shown
+    update()
+  })
+  update()
+  function stopMusic() {
+    if (wanted) music.stop()
+    playing = wanted = false
+  }
+  return {
+    get settings(): Volumes {
+      return { music: m, effects: s, muted }
+    },
+    setMuted(value: boolean) {
+      muted = value
+      update()
+    },
+    setMusicVolume(value: number) {
+      m = volume(value)
+      update()
+    },
+    setEffectsVolume(value: number) {
+      s = volume(value)
+      update()
+    },
+    setPaused(value: boolean) {
+      paused = value
+      update()
+    },
+    /** Release in finally around an ad request. Holds nest. */
+    holdForAd() {
+      ads++
+      update()
+      let held = true
+      return () => {
+        if (held) {
+          held = false
+          ads--
+          update()
+        }
+      }
+    },
+    playMusic(clip: AudioClip) {
+      if (disposed) return
+      stopMusic()
+      music.clip = clip
+      music.loop = true
+      wanted = true
+      update()
+    },
+    stopMusic,
+    playEffect(clip: AudioClip) {
+      if (!audible()) return
+      stopEffect()
+      effects.clip = clip
+      effects.loop = false
+      effects.play()
+      effect = true
+    },
+    stopEffect,
+    dispose() {
+      if (disposed) return
+      disposed = true
+      off()
+      stopMusic()
+      stopEffect()
+    },
+  }
+}

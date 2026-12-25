@@ -1,0 +1,125 @@
+diff --git a/assets/Game.ts b/assets/Game.ts
+index 9fec45f..3132b4f 100644
+--- a/assets/Game.ts
++++ b/assets/Game.ts
+@@ -3 +3 @@ import { Component, _decorator, AudioSource, director, AudioClip } from 'cc'
+-import { createAds } from './tenon-api'
++import { createAds, createAudio, createStorage, type Volumes } from './tenon-api'
+@@ -7,2 +7,15 @@ export class Game extends Component {
+-  static current: Game
+-  private ads=createAds({})
++  static current: Game | undefined
++  private ads = createAds({})
++  private readonly audioSlot = createStorage('tenon-game').slot<Volumes>('audio', {
++    version: 1,
++    valid(value): value is Volumes {
++      const settings = value as Partial<Volumes>
++      return (
++        typeof settings?.muted === 'boolean' &&
++        [settings.music, settings.effects].every(
++          (volume) => typeof volume === 'number' && volume >= 0 && volume <= 1,
++        )
++      )
++    },
++  })
++  audio!: ReturnType<typeof createAudio>
+@@ -10,0 +24 @@ export class Game extends Component {
++
+@@ -16,2 +30,43 @@ export class Game extends Component {
+-    this.music.volume=0.7
+-    this.effects.volume=0.35
++    const saved = this.audioSlot.read()
++    this.audio = createAudio(
++      this.music,
++      this.effects,
++      saved.found ? saved.value : { music: 0.7, effects: 0.35, muted: false },
++    )
++  }
++
++  play(clip: AudioClip) { this.audio.playMusic(clip) }
++  click(clip: AudioClip) { this.audio.playEffect(clip) }
++
++  setMuted(muted: boolean) {
++    this.audioSlot.write({ ...this.audio.settings, muted })
++    this.audio.setMuted(muted)
++  }
++
++  toggleMuted() { this.setMuted(!this.audio.settings.muted) }
++
++  get muted() { return this.audio.settings.muted }
++
++  setMusicVolume(volume: number) {
++    this.audio.setMusicVolume(volume)
++    this.audioSlot.write(this.audio.settings)
++  }
++
++  setEffectsVolume(volume: number) {
++    this.audio.setEffectsVolume(volume)
++    this.audioSlot.write(this.audio.settings)
++  }
++
++  async bonus() {
++    const releaseAudio = this.audio.holdForAd()
++    try {
++      return await this.ads.showRewarded('bonus')
++    } finally {
++      releaseAudio()
++    }
++  }
++
++  onDestroy() {
++    this.audio?.dispose()
++    this.ads.dispose()
++    if (Game.current === this) Game.current = undefined
+@@ -19,4 +73,0 @@ export class Game extends Component {
+-  play(clip:AudioClip) { this.music.clip=clip; this.music.loop=true; this.music.play() }
+-  click(clip:AudioClip) { this.effects.playOneShot(clip) }
+-  async bonus() { return this.ads.showRewarded('bonus') }
+-  onDestroy() { this.ads.dispose() }
+diff --git a/assets/SettingsPage.ts b/assets/SettingsPage.ts
+index 2b3e02d..f193f55 100644
+--- a/assets/SettingsPage.ts
++++ b/assets/SettingsPage.ts
+@@ -2 +2,3 @@
+-import { Component, _decorator, Label } from 'cc'
++import { Component, _decorator, Label, Toggle } from 'cc'
++import { Game } from './Game'
++
+@@ -5 +7,29 @@ export class SettingsPage extends Component {
+-  start() { this.getComponent(Label)!.string = 'Settings' }
++  @_decorator.property(Toggle)
++  muteToggle: Toggle | null = null
++
++  start() {
++    this.getComponent(Label)!.string = 'Settings'
++    this.syncMuteToggle()
++  }
++
++  onEnable() { this.syncMuteToggle() }
++
++  onMuteToggleChanged(toggle?: Toggle) {
++    const game = Game.current
++    if (!game) return
++    game.setMuted(toggle?.isChecked ?? !game.muted)
++    this.syncMuteToggle()
++  }
++
++  toggleMute() {
++    const game = Game.current
++    if (!game) return
++    game.toggleMuted()
++    this.syncMuteToggle()
++  }
++
++  private syncMuteToggle() {
++    const game = Game.current
++    const toggle = this.muteToggle ?? this.getComponent(Toggle)
++    if (game && toggle && toggle.isChecked !== game.muted) toggle.isChecked = game.muted
++  }
+diff --git a/assets/tenon-api.ts b/assets/tenon-api.ts
+index 7a6555d..e74b236 100644
+--- a/assets/tenon-api.ts
++++ b/assets/tenon-api.ts
+@@ -1,0 +2,2 @@ export { createScope, createEvents, realClock } from './tenon/core/index'
++export { createAudio, type Volumes } from './tenon/audio/index'
++export { createStorage } from './tenon/storage/index'
