@@ -1,0 +1,53 @@
+diff --git a/assets/Task.ts b/assets/Task.ts
+index 5f2ba0b..afe3d8f 100644
+--- a/assets/Task.ts
++++ b/assets/Task.ts
+@@ -1 +1,40 @@
+-export function scoreSlot(gameId: string, oldKey: string) { throw Error("TODO") }
++import { createStorage } from './tenon-api'
++
++interface Score {
++  best: number
++}
++
++function isScoreValue(value: unknown): value is number {
++  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
++}
++
++function isScore(value: unknown): value is Score {
++  return typeof value === 'object' && value !== null && 'best' in value && isScoreValue(value.best)
++}
++
++function upgradeScore(value: unknown): Score {
++  if (!isScoreValue(value)) throw Error('Invalid saved score')
++  return { best: value }
++}
++
++export function scoreSlot(gameId: string, oldKey: string) {
++  const slot = createStorage(gameId).slot('score', {
++    version: 2,
++    valid: isScore,
++    migrate: { 1: upgradeScore },
++    legacy: {
++      key: oldKey,
++      decode: (raw) => upgradeScore(JSON.parse(raw)),
++    },
++  })
++
++  return {
++    read: slot.read,
++    write(value: Score) {
++      if (!isScore(value)) throw Error('Invalid score')
++      // Validate the existing save before allowing a write.
++      slot.read()
++      slot.write(value)
++    },
++  }
++}
+diff --git a/assets/tenon-api.ts b/assets/tenon-api.ts
+index ab9e27f..4a13e69 100644
+--- a/assets/tenon-api.ts
++++ b/assets/tenon-api.ts
+@@ -1 +1,2 @@
+ export { createScope, createEvents, realClock } from './tenon/core/index'
++export { createStorage } from './tenon/storage/index'

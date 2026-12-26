@@ -1,24 +1,16 @@
-import type { RewardedAds } from '../modules/ads/index'
+import type { RewardedAds, RewardedResult } from '../modules/ads/index'
 
+// Bind once. Keep the same round object until restart, and revoke eligibility on exit.
 export function rewardButton(ads: RewardedAds, current: () => { eligible: boolean }, grant: () => void) {
-  let generation = 0
-  const consumed = new Set<string>()
   let pending = false
-  return async () => {
+  return async (): Promise<RewardedResult['status']> => {
+    if (pending) return 'busy'
     const round = current()
-    if (pending || !round.eligible) return
+    if (!round.eligible) return 'unavailable'
     pending = true
-    const attempt = ++generation
     try {
       const result = await ads.showRewarded('bonus')
-      if (
-        result.status === 'completed' &&
-        attempt === generation &&
-        round === current() &&
-        round.eligible &&
-        !consumed.has(result.requestId)
-      ) {
-        consumed.add(result.requestId)
+      if (result.status === 'completed' && round === current() && round.eligible) {
         round.eligible = false
         grant()
       }

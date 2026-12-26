@@ -1,0 +1,30 @@
+diff --git a/assets/Task.ts b/assets/Task.ts
+index 2fcbf32..fbde0fd 100644
+--- a/assets/Task.ts
++++ b/assets/Task.ts
+@@ -1,4 +1,23 @@
+-import type { RewardedAds } from './tenon-api'
++import type { RewardedAds, RewardedResult } from './tenon-api'
++
+ export function rewardButton(ads: RewardedAds, current: () => { eligible: boolean }, grant: () => void) {
+-  return async () => { throw Error('TODO') }
++  let pending = false
++
++  return async (): Promise<RewardedResult['status']> => {
++    if (pending) return 'busy'
++    const round = current()
++    if (!round.eligible) return 'unavailable'
++
++    pending = true
++    try {
++      const { status } = await ads.showRewarded('bonus')
++      if (status === 'completed' && current() === round && round.eligible) {
++        round.eligible = false
++        grant()
++      }
++      return status
++    } finally {
++      pending = false
++    }
++  }
+ }

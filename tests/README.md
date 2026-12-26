@@ -1,18 +1,56 @@
 # 复验 Tenon
 
+本页随 npm 包提供。下列测试脚本、回放补丁和 Creator 工程模板只在源码仓库中提供。复验框架时检出游戏 package-lock.json 中锁定的完整提交，在仓库根目录运行命令。接入游戏时按 [README](../README.md) 执行同步、检查、游戏类型检查和行为验证。
+
 ## 无凭据检查
 
 使用 Node 24、npm 和 Git，在干净检出执行 `npm ci` 和 `npm test`。Windows 和 Linux 的 CI 执行同样的命令。npm 需要能访问依赖或已有缓存。项目使用本地 TypeScript，严格检查业务与框架源码，Creator 第三方声明文件通过 skipLibCheck 隔离。
 
 | 验收 | 复现入口与断言 |
 | --- | --- |
-| A、B、E | [cli.test.mjs](cli.test.mjs) 临时创建两个 Git 快照，只在临时仓库打标签。A 按标签安装，B 按提交安装。检查各自的解析提交、实际 bin、公开类型及所有示例。三端切换后升级 A，再恢复 package.json 和锁文件并执行 npm ci。逐次检查 B 的行为和目录摘要。 |
+| A、B、E | `tests/cli.test.mjs` 临时创建两个 Git 快照，只在临时仓库打标签。A 按标签安装，B 按提交安装。检查各自的解析提交、实际 bin、公开类型及所有示例。三端切换后升级 A，再恢复 package.json 和锁文件并执行 npm ci。逐次检查 B 的行为和目录摘要。 |
 | C、D | 同一测试覆盖共享依赖、空入口、别名、无变化时间戳、损坏的锁、循环和越界引用、缺失驱动、UUID、旧 Prefab、链接、人工编辑、陌生目录及替换中断。 |
-| G、H | [runtime.test.mjs](runtime.test.mjs) 覆盖逆序清理、资源引用、100 次弹窗、30 次退出、池、静音、隔离、迁移、损坏和未来存档。逐步让候选、备份、活动记录写入及清理失败。旧客户端允许读取已提交的旧版本，禁止覆盖新版本候选。 |
-| I | [hosts.test.mjs](hosts.test.mjs) 在明确注入的 Web 替身和两个真实适配器的伪宿主上测试。完整观看仅认 isEnded 为 true。旧抖音宿主没有可确认的 destroy 时，本次进程停止接受后续请求。微信分享只报 requested。 |
-| 平台和屏幕 | [release.test.mjs](release.test.mjs) 对双端驱动注入伪宿主，覆盖登录、上报、更新、广告互斥、录屏、启动参数、早期复访、榜单和云存档。用模拟 SQL 连接池检查用户隔离和并发版本冲突。屏幕用纯函数和模拟事件检查非对称安全区、旋转、短暂错误尺寸、胶囊及注销。 |
-| 通用能力 | [integration.test.mjs](integration.test.mjs) 覆盖广告重试和展示、分享解绑、事件映射、榜单串行与翻页、旧存档导入、音效预热、帧率和布局。CLI 在三端逐一编译运行预览驱动并恢复正式文件。 |
-| L | [session.mjs](session.mjs) 创建已有 Game 和 SettingsPage 的独立工程。npm test 使用 [实际会话差异](session-result.patch) 回放并执行 [行为检查](session-check.mjs)。另有游戏示例 [settings.ts](../examples/settings.ts)。 |
+| G、H | `tests/runtime.test.mjs` 覆盖逆序清理、资源引用、100 次弹窗、30 次退出、池、静音、隔离、迁移、损坏和未来存档。逐步让候选、备份、活动记录写入及清理失败。旧客户端允许读取已提交的旧版本，禁止覆盖新版本候选。 |
+| I | `tests/hosts.test.mjs` 在明确注入的 Web 替身和两个真实适配器的伪宿主上测试。完整观看仅认 isEnded 为 true。旧抖音宿主没有可确认的 destroy 时，本次进程停止接受后续请求。微信分享只报 requested。 |
+| 平台和屏幕 | `tests/release.test.mjs` 对双端驱动注入伪宿主，覆盖登录、上报、更新、广告互斥、录屏、启动参数、早期复访、榜单和云存档。用模拟 SQL 连接池检查用户隔离和并发版本冲突。屏幕用纯函数和模拟事件检查非对称安全区、旋转、短暂错误尺寸、胶囊及注销。 |
+| 通用能力 | `tests/integration.test.mjs` 覆盖广告重试和展示、分享解绑、事件映射、榜单串行与翻页、旧存档导入、音效预热、帧率和布局。CLI 在三端逐一编译运行预览驱动并恢复正式文件。 |
+| L | `tests/session.mjs` 创建已有 Game 和 SettingsPage 的独立工程。npm test 回放实际会话补丁 `tests/session-result.patch`，再用 `tests/session-check.mjs` 检查行为。另有游戏示例 [settings.ts](../examples/settings.ts)。 |
+| 任务练习 | `tests/tasks.test.mjs` 为复活、迁移和榜单分别安装本地 Git 快照，编译安装包中的示例并执行与新会话相同的行为检查。 |
+| 盲测回放 | `tests/blind.test.mjs` 在不含参考答案的安装包上应用三份独立会话补丁，运行同步、编译和行为检查。 |
+
+改模块时可先跑对应的小测试，例如 `node --test --test-name-pattern="real settings example" tests/runtime.test.mjs`。完整验收仍执行 `npm test`。入口边界检查覆盖别名、缺少导出、渠道文本及宿主对象访问，安装测试检查 README 的本地链接。
+
+### UUID 基准
+
+`tests/uuids.json` 保存提交 `9c03098` 中 119 个受管 .meta 文件的路径和 UUID。测试直接读取基准，浅克隆也能复验。发布新资源时追加新路径和 UUID，旧项保持不变。失败时从原提交恢复元数据，不能用当前输出重新生成基准来消除失败。三端驱动共享 UUID，分别按源码路径比对。
+
+### 独立任务
+
+在源码仓库执行以下命令之一。每次创建一个临时的最小 TypeScript 游戏工程，输出目录和任务描述。将该目录作为新会话的工作区，只给出任务描述。保留同级的 source 仓库供 npm 重装。盲测快照在第一次 Git 提交前排除下表三个示例及题目验收说明。正常安装和参考解测试仍包含这些示例。
+
+临时游戏中用 `npm run typecheck` 检查类型。做 Node 行为自测时先执行 `npm run compile:task`，在 CommonJS 测试中用 `require('./build/task/Task.js')` 加载编译结果，避免直接执行 TS 时无法解析无扩展名导入。每次改动后重新编译。
+
+| 创建命令 | 自动验收 |
+| --- | --- |
+| `npm run task -- revive` | Web，模拟取消、暂无广告、连点、切局、资格撤销和成功后再次点击。参考 [reward.ts](../examples/reward.ts)。 |
+| `npm run task -- migrate` | Web，检查旧键导入、零分、读取 v1 后写入 v2、重复读取、损坏及未来存档。参考 [migrate.ts](../examples/migrate.ts)。 |
+| `npm run task -- rank` | 抖音，使用伪宿主检查断网上报、恢复重试、并发去重、切榜与赛季隔离。参考 [leaderboard.ts](../examples/leaderboard.ts)。 |
+
+完成后在源码仓库执行 `npm run task -- revive "<游戏目录>"`，将 revive 换成相应任务名。验收先运行目标 check，再编译并在独立 Node 进程执行游戏代码，不会代为同步。只运行自己信任的工程。`npm test` 会检查所有参考解。自动检查不代表新会话已完成盲测。
+
+### 首轮独立盲测记录
+
+Windows、Node 24.14.1，三个游戏使用同一份本地测试快照 `1163aa85cf1f57271d238a8258a9c2df22d5a2c5`。各会话没有继承其他会话的对话，能查阅各自安装包的源码、接入说明和其他示例。三份原始提交在首次外部验收时均通过，随后也通过了补充检查。原始改动保存在源码仓库 `tests/blind/` 下。
+
+| 任务 | 模型与补丁 | 实际观察与改进 |
+| --- | --- | --- |
+| 广告复活 | GPT-6.2 Sol · `revive.patch` | 会话自行处理 Node 的 TS 导入解析。练习工程现提供编译命令。示例补齐 busy 和 unavailable，按资格与回合对象防止重复发奖。 |
+| 存档迁移 | GPT-6.2 Sol · `migrate.patch` | 会话用写前预读保护旧档。复现了旧版直接写入跳过解码的问题后，将校验移入存档模块。回放保留原补丁中的预读。 |
+| 抖音赛季榜 | GPT-6 Sol · `rank.patch` | 会话仅对上报值限幅。示例采用同一策略，新增超限去重和登录期间取消展示的断言。 |
+
+回放检验当前库对历史提交的兼容性。每题只运行了一个模型，行为检查使用广告、存储和抖音宿主替身。真机步骤见下文。
+
+### 设置页回放
 
 单独复跑 L 用 `npm run session -- --replay`。重新做盲测用 `npm run session`，在输出的 anonymous 目录启动全新 AI 会话，仅给下面一段话。检查新增导出、同步、类型编译、重启、切场景、前后台和广告。这个工程没有预设可视场景，在 Creator 使用回放结果时把 Toggle 绑定到 muteToggle，勾选事件连到 onMuteToggleChanged。初始音乐 0.7、音效 0.35。
 
@@ -28,11 +66,11 @@ npm run creator
 npm run test:browser
 ```
 
-[creator.mjs](creator.mjs) 在系统临时目录用本机 empty-2d 模板、引擎的空场景与 Widget 构造两个场景和带 TenonView 的旧 Prefab。首次导入后提交入口元数据，升级包，三个目标从同一游戏提交各自克隆。每种目标从最终 ZIP 加载 Creator 生成的 core，验证事件派发与逆序解绑，防止编译器将 Set 展开成单项数组。另用独立检出构建 web-mobile 预览，验证正式 pack 拒绝预览记录，再校验预览 ZIP。每个工作区有自己的缓存、依赖、构建输出和 .tenon 记录。临时目录路径写入本机 .creator-test，便于查看和手工复测。Web 预览使用本地构建页面和共享浏览器。并发、串行复用检查比较进程 PID 与 localStorage。全程不连接日常浏览器。
+`tests/creator.mjs` 在系统临时目录用本机 empty-2d 模板、引擎的空场景与 Widget 构造两个场景和带 TenonView 的旧 Prefab。首次导入后提交入口元数据，升级包，三个目标从同一游戏提交各自克隆。每种目标从最终 ZIP 加载 Creator 生成的 core，验证事件派发与逆序解绑，防止编译器将 Set 展开成单项数组。另用独立检出构建 web-mobile 预览，验证正式 pack 拒绝预览记录，再校验预览 ZIP。每个工作区有自己的缓存、依赖、构建输出和 .tenon 记录。临时目录路径写入本机 .creator-test，便于查看和手工复测。Web 预览使用本地构建页面和共享浏览器。并发、串行复用检查比较进程 PID 与 localStorage。全程不连接日常浏览器。
 
-[Probe.ts](creator/Probe.ts) 首次启动自动从 First 切到 Second，输出 TENON_READY 与组件有效性。等 Second 出现后点 Sound ON、Reward、Next scene，再刷新。保持 Sound OFF，点开后两路恢复为 0.6 和 0.4。Web 无真实广告位，Reward 返回 unavailable。测试音源用程序生成的单频测试音。浏览器首次播放可能需要手势。
+`tests/creator/Probe.ts` 首次启动自动从 First 切到 Second，输出 TENON_READY 与组件有效性。等 Second 出现后点 Sound ON、Reward、Next scene，再刷新。保持 Sound OFF，点开后两路恢复为 0.6 和 0.4。Web 无真实广告位，Reward 返回 unavailable。测试音源用程序生成的单频测试音。浏览器首次播放可能需要手势。
 
-[三份配置](creator/) 取自 3.8.8 实际构建日志导出的任务参数，替换示例名、输出目录和测试 appid，注入场景列表。正式游戏从该补丁版本构建面板导出自己的配置。仅接受可核对的干净构建和匹配的内置启动脚本。不要改写已生成的项目模板、分包或 SDK。每个目标在独立的干净游戏检出中运行。以下为微信示例。
+`tests/creator/` 中的三份配置取自 3.8.8 实际构建日志导出的任务参数，替换示例名、输出目录和测试 appid，注入场景列表。正式游戏从该补丁版本构建面板导出自己的配置。仅接受可核对的干净构建和匹配的内置启动脚本。不要改写已生成的项目模板、分包或 SDK。每个目标在独立的干净游戏检出中运行。以下为微信示例。
 
 ```sh
 npm ci

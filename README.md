@@ -2,9 +2,17 @@
 
 Cocos Creator 3.8 的轻量 TypeScript 基础层。Creator 3.8.8、Node 24、npm、Git。MIT。
 
+**1.0.0-rc.1 候选版**适合在测试工程中试用。微信、抖音的真实广告、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。升级已有游戏前请备份存档。
+
 ## 接入
 
-在游戏目录执行 `npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#<完整提交或固定标签>`，将占位符替换为已审核版本。合并 `"tenon": "tenon"` 到 package.json 的 scripts，保留 Creator 设置。提交声明和 package-lock.json。游戏 .gitignore 追加 `/node_modules/`、`/assets/tenon/`、`/assets/tenon.meta`、`/.tenon/`，每行一项。
+在游戏目录安装固定标签，也可将标签替换为已审核的完整提交。
+
+```sh
+npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.0.0-rc.1
+```
+
+合并 `"tenon": "tenon"` 到 package.json 的 scripts，保留 Creator 设置。提交声明和 package-lock.json。游戏 .gitignore 追加 `/node_modules/`、`/assets/tenon/`、`/assets/tenon.meta`、`/.tenon/`，每行一项。
 
 创建 assets/tenon-api.ts，只保留需要的具名导出。场景或 Prefab 单独引用的组件也要保留。
 
@@ -22,12 +30,42 @@ export type { RewardedResult } from './tenon/ads/index'
 ```markdown
 ## Tenon
 - 先看 assets/tenon-api.ts。缺少入口时，在确保没有路径冲突后创建。
-- 查 node_modules/@inchworld/tenon/README.md，按任务只读相关模块的 index.ts 和用例。以本工程安装的提交为准。
+- 查 node_modules/@inchworld/tenon/README.md 的「按任务选模块」，只读相关模块的 index.ts 和示例。以本工程安装的提交为准。
 - 自主选用已有能力。在 assets/tenon-api.ts 增删具名导出，游戏只从该文件导入 Tenon。
-- 已有锁文件但缺依赖时执行 npm ci。改入口或切平台后，先运行 npm run tenon -- sync web，再运行 npm run tenon -- check web，并验证改动。按实际目标替换 web。
+- 已有锁文件但缺依赖时执行 npm ci。改入口或切平台后，先运行 npm run tenon -- sync web，再运行 npm run tenon -- check web。按实际目标替换 web，预览时两条命令都追加 --preview。
+- 修改游戏后执行项目类型检查（如 npm run typecheck 或本地 tsc --noEmit）和相关行为测试。check 只核对同步、边界和入口具名导入，无法验证完整类型或运行效果。
 - 不直接修改 node_modules、生成目录或其元数据。游戏不调用 wx、tt。不擅自升级框架。
 - 游戏规则留在游戏侧。先找现成能力，缺少专属玩法时直接在游戏实现。报告实测结果和未验证项。
 ```
+
+## 按任务选模块
+
+先查游戏的 `assets/tenon-api.ts`，只补缺少的导出。示例在仓库内从 `../modules/…/index` 导入，复制到游戏时改为相对指向 `tenon-api`。表中列出常用组合，按实际需求取舍。
+
+| 任务 | 入口与示例 | 游戏侧要验证的行为 |
+| --- | --- | --- |
+| 广告复活、双倍奖励 | `ads.createAds`、`audio.createAudio`、可选 `preview.previewAd` · [rewardButton](examples/reward.ts) | 同一局复用同一对象。示例连点返回 busy，无资格返回 unavailable。只有实际调用 grant 才算发奖，切局后即使广告完成也不能发奖。 |
+| 静音、音量记忆 | `audio.createAudio`、`storage.createStorage` · [settings](examples/settings.ts) | 切场景、前后台和重启后保持静音，取消静音时恢复两路音量。 |
+| 老玩家存档升级 | `storage.createStorage` · [scoreSlot](examples/migrate.ts) | 覆盖首次直接写入、旧键、旧版和新用户。检查 recovered，无法恢复时保留原档并报告错误。 |
+| 每日签到 | `storage.createStorage`、`config.loadConfig` · [启动](examples/start.ts) | 游戏定义可信时间、跨天规则和领取记录，重复点击不重复结算。 |
+| 弹窗与资源释放 | `ui.createUI`、`asset.createAssets`、`core.createScope` · [启动](examples/start.ts) | 退出场景时清理弹窗与租用，处理尚未加载完的资源。 |
+| 大厅、设置页和安全区 | `pages.createPages`、`viewport.bindViewport` · [布局](examples/release.ts) | 页面复用时解绑旧监听，检查短屏、长屏和横竖屏。 |
+| 赛季最高分、好友榜 | `rank.createFriendRank`、`rank.maxRankScore` · [seasonBoard](examples/leaderboard.ts) | 每个用户和赛季各用一个实例。保留本地最高分，示例只把上报值限制到 maxRankScore。抖音可切总榜，微信只用好友榜。 |
+| 低端机掉帧 | `metrics.frameStats`、`performance.FrameRate`、可选 `pool.createPool` · [pacing](examples/release.ts) | 记录慢帧，检查降档、交互恢复和资源回收。 |
+
+例如在 `assets/tenon-api.ts` 导出 `export { createAds, type RewardedAds, type RewardedResult } from './tenon/ads/index'`，同级游戏脚本使用 `import { createAds, type RewardedAds, type RewardedResult } from './tenon-api'`。表中的模块前缀用来定位目录。
+
+### 存档升级时的读写顺序
+
+需要合并最高分等历史数据时先 `read()`，比较后再 `write()`。首次直接写入也会验证旧键或运行旧版本的迁移函数。验证通过后只提交本次写入的新值，不会自动合并。迁移函数和旧键解码函数应保持无副作用。
+
+当前记录损坏时可以读取有效备份，结果标记 `recovered: true`。无法恢复、缺失迁移步骤、旧键解码失败或发现未来版本时，不要捕获错误后写入默认值。旧键只在新存档为空时读取，迁移后原键保留。
+
+### 接入检查
+
+- `sync` 和 `check` 会检查通过相对路径从入口具名导入或再导出的名字，包括别名。报 `Missing export` 时，核对报错行的原名、入口导出的别名和 `export type`。游戏仍需用自己的 TypeScript 配置检查参数、类型和值的用法。
+- 项目已有类型检查脚本时优先用它。若已安装本地 TypeScript，可在游戏 scripts 中加 `"typecheck": "tsc --noEmit"` 并执行 `npm run typecheck`。若 tsconfig 继承 Creator 生成的配置，首次同步后打开对应版本编辑器生成依赖，再复查。
+- `'wx'` 和 `'tt'` 可用作渠道文本。宿主对象访问（包括全局对象的下标访问）仍限对应适配器。切换平台后按新目标重新同步。
 
 ## 索引
 

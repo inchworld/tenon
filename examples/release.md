@@ -20,7 +20,8 @@
 - 用户操作后启动 recordGame，录制 5 至 300 秒。stop 或自动结束后从 done 取 clip。用户再次点击时调用 clip.share。[抖音录屏](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/forward/video) 使用本次 videoPath。[微信回放按钮](https://developers.weixin.qq.com/minigame/dev/api/game-recorder/wx.createGameRecorderShareButton.html) 需要传 button 坐标，展示按钮后仍需用户点击，退出时调用返回值的 hide。仅保留最近一次回放，分享片段最多 60 秒。
 - 同一个榜单始终传同一个 key，只提交刷新后的最佳整数分数。抖音把 key 用作 [zoneId](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/open-capacity/game-rank/setImRankData)，用 [getImRankList](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/open-capacity/game-rank/getImRankList) 展示好友榜。微信在游戏中配置 [SubContextView](https://docs.cocos.com/creator/3.8/api/zh/class/SubContextView)，等该节点可见且有尺寸后从点击事件调用 show。授权后开放数据域默认每页十人，好友数据留在子域。可传第三个参数 `{pageSize: 6, suffix: '分'}`，用 `page(1)`、`page(-1)` 翻页，关闭时调用 `hide()`。获取不到本人身份时不猜测名次。自有构建管线可在开放数据域单独复用 [bindRank](../adapters/wechat/rank/bind.js)，传入宿主、每页人数和本地绘制函数。Tenon 构建会安装 openDataContext/index.js，已有自定义开放数据域会停止构建以避免覆盖。
 
-- 抖音展示前调用非强制登录，分区需要 3.5.0 及以上，relation 可以是 friend、all 或 default。原生榜自行管理翻页和关闭。每个用户和分区使用单独实例，`submitBest` 只在本实例成功后去重，失败可以重试。跨重启的历史最高分由游戏提供。
+- 抖音展示前调用非强制登录，分区需要 3.5.0 及以上，relation 可以是 friend、all 或 default。登录期间调用 `hide()` 会取消待展示的请求。已经打开的原生榜由宿主控制翻页和关闭，此时 `hide()` 返回 false。
+- 每个用户和分区使用单独实例。`submitBest` 只按本实例已成功提交的值去重。跨重启的历史最高分由游戏提供，断网后下一局仍应重试最高分。接口要求 0 到 `maxRankScore` 之间的整数。若游戏允许更高分数，可只对上报值执行 `Math.min(best, maxRankScore)`，不要修改本地存档。
 - 在启动阶段用 `shareMenu(() => card, {timeline:true})` 设置微信朋友和朋友圈菜单或抖音分享菜单，保存返回的解绑函数。抖音主动分享支持 [模板、描述和邀请](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/open-capacity/retweet/share-param)。菜单注册不代表实际分享完成。
 - `createAds(units,{showFirst:true})` 从点击直接尝试展示，首次 show 拒绝后加载并重试一次。用 `isSupported(placement)` 同时检查广告位与宿主，`showRewarded(placement,onShown)` 的展示通知只用于统计。
 
