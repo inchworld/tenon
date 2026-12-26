@@ -31,7 +31,7 @@ export function createPool<T extends object>(options: {
     dispose() {
       if (disposed) return
       disposed = true
-      const all = [...active, ...idle]
+      const all = Array.from(active).concat(idle)
       active.clear()
       idle.length = 0
       const errors = []

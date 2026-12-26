@@ -22,7 +22,7 @@ export function createPages(parent: Node) {
     } finally {
       if (node?.isValid) {
         node.removeFromParent()
-        if (![...cache.values()].includes(node)) node.destroy()
+        if (!Array.from(cache.values()).includes(node)) node.destroy()
       }
     }
   }

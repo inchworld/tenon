@@ -28,7 +28,7 @@ npm run creator
 npm run test:browser
 ```
 
-[creator.mjs](creator.mjs) 在系统临时目录用本机 empty-2d 模板、引擎的空场景与 Widget 构造两个场景和带 TenonView 的旧 Prefab。首次导入后提交入口元数据，升级包，三个目标从同一游戏提交各自克隆。另用独立检出构建 web-mobile 预览，验证正式 pack 拒绝预览记录，再校验预览 ZIP。每个工作区有自己的缓存、依赖、构建输出和 .tenon 记录。临时目录路径写入本机 .creator-test，便于查看和手工复测。Web 预览使用本地构建页面和共享浏览器。并发、串行复用检查比较进程 PID 与 localStorage。全程不连接日常浏览器。
+[creator.mjs](creator.mjs) 在系统临时目录用本机 empty-2d 模板、引擎的空场景与 Widget 构造两个场景和带 TenonView 的旧 Prefab。首次导入后提交入口元数据，升级包，三个目标从同一游戏提交各自克隆。每种目标从最终 ZIP 加载 Creator 生成的 core，验证事件派发与逆序解绑，防止编译器将 Set 展开成单项数组。另用独立检出构建 web-mobile 预览，验证正式 pack 拒绝预览记录，再校验预览 ZIP。每个工作区有自己的缓存、依赖、构建输出和 .tenon 记录。临时目录路径写入本机 .creator-test，便于查看和手工复测。Web 预览使用本地构建页面和共享浏览器。并发、串行复用检查比较进程 PID 与 localStorage。全程不连接日常浏览器。
 
 [Probe.ts](creator/Probe.ts) 首次启动自动从 First 切到 Second，输出 TENON_READY 与组件有效性。等 Second 出现后点 Sound ON、Reward、Next scene，再刷新。保持 Sound OFF，点开后两路恢复为 0.6 和 0.4。Web 无真实广告位，Reward 返回 unavailable。测试音源用程序生成的单频测试音。浏览器首次播放可能需要手势。
 

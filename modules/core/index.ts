@@ -9,6 +9,7 @@ export const realClock: Clock = {
   },
 }
 
+// Creator 3.8.8 compiles iterable spread to Array.concat, which does not expand a Set.
 export function createEvents<Events extends object>() {
   const listeners = new Map<keyof Events, Set<(payload: any) => void>>()
   return {
@@ -24,7 +25,7 @@ export function createEvents<Events extends object>() {
     },
     emit<K extends keyof Events>(event: K, value: Events[K]) {
       const set = listeners.get(event)
-      if (set) for (const fn of [...set]) if (set.has(fn)) fn(value)
+      if (set) for (const fn of Array.from(set)) if (set.has(fn)) fn(value)
     },
   }
 }
@@ -68,7 +69,7 @@ export function createScope(clock: Clock = realClock) {
     dispose() {
       disposed = true
       const errors: unknown[] = []
-      for (const task of [...tasks].reverse()) {
+      for (const task of Array.from(tasks).reverse()) {
         try {
           task()
         } catch (e) {

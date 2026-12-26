@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { checkEmittedCore } from './emitted.mjs'
 import fs from 'node:fs'
 import { unzipSync } from 'fflate'
 import { spawnSync } from 'node:child_process'
@@ -121,6 +122,7 @@ function build(dir, target, mobile = false) {
   assert(file)
   assert.equal(file.includes('-preview-'), mobile)
   const zip = unzipSync(fs.readFileSync(dir + '/releases/' + file))
+  checkEmittedCore(zip)
   assert(zip[target === 'web' ? 'index.html' : 'game.js'])
   assert(!Object.keys(zip).some((key) => key.endsWith('.map')))
   assert.equal(!!zip['openDataContext/index.js'], target === 'wechat')

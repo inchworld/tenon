@@ -12,7 +12,7 @@ let host: UpdateManager | undefined,
 const clients = new Set<(s: UpdateState) => void>()
 function publish(value: UpdateState) {
   state = value
-  for (const fn of [...clients]) fn(value)
+  for (const fn of Array.from(clients)) fn(value)
 }
 /** Native update managers are singletons and may have no off methods. */
 export function onUpdate(fn: (s: UpdateState) => void) {

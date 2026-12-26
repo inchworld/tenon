@@ -18,7 +18,7 @@ export function currentEntry() {
     last = copy(optional(() => read(false)))
     listen((entry) => {
       last = copy(entry)
-      for (const subscriber of [...subscribers]) subscriber(copy(last))
+      for (const subscriber of Array.from(subscribers)) subscriber(copy(last))
     })
   }
   return copy(last)
