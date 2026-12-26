@@ -2,14 +2,14 @@
 
 Cocos Creator 3.8 的轻量 TypeScript 基础层。Creator 3.8.8、Node 24、npm、Git。MIT。
 
-**1.0.0-rc.2 候选版**新增自动存档、可选云数据库直连和分块增量保存。升级已有游戏前请备份存档，阅读[更新记录和迁移说明](CHANGELOG.md)。微信、抖音的真实广告、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。
+**1.0.0-rc.3 候选版**新增[激励视频三种模式](#激励视频三种模式)。开发期间可以在预览环境中用空广告位 ID 测试发奖。升级已有游戏前请备份存档，阅读[更新记录和迁移说明](CHANGELOG.md)。微信、抖音的真实广告、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。
 
 ## 接入
 
 在游戏目录安装固定标签，也可将标签替换为已审核的完整提交。
 
 ```sh
-npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.0.0-rc.2
+npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.0.0-rc.3
 ```
 
 合并 `"tenon": "tenon"` 到 package.json 的 scripts，保留 Creator 设置。提交声明和 package-lock.json。游戏 .gitignore 追加 `/node_modules/`、`/assets/tenon/`、`/assets/tenon.meta`、`/.tenon/`，每行一项。
@@ -45,7 +45,7 @@ export type { RewardedResult } from './tenon/ads/index'
 
 | 任务 | 入口与示例 | 游戏侧要验证的行为 |
 | --- | --- | --- |
-| 广告复活、双倍奖励 | `ads.createAds`、`audio.createAudio`、可选 `preview.previewAd` · [rewardButton](examples/reward.ts) | 同一局复用同一对象。示例连点返回 busy，无资格返回 unavailable。只有实际调用 grant 才算发奖，切局后即使广告完成也不能发奖。 |
+| 广告复活、双倍奖励 | `ads.createAds`、`audio.createAudio` · [setupBonus 和 rewardButton](examples/reward.ts) | 同一局复用同一对象。示例连点返回 busy，无资格返回 unavailable。只有实际调用 grant 才算发奖，切局后即使广告完成也不能发奖。 |
 | 静音、音量记忆 | `audio.createAudio`、`storage.createStorage` · [settings](examples/settings.ts) | 切场景、前后台和重启后保持静音，取消静音时恢复两路音量。 |
 | 老玩家存档升级 | `storage.createStorage` · [scoreSlot](examples/migrate.ts) | 覆盖首次直接写入、旧键、旧版和新用户。检查 recovered，无法恢复时保留原档并报告错误。 |
 | 每日签到 | `storage.createStorage`、`config.loadConfig` · [启动](examples/start.ts) | 游戏定义可信时间、跨天规则和领取记录，重复点击不重复结算。 |
@@ -137,7 +137,7 @@ if (snapshot.found) console.log(snapshot.value.get('coins'))
 | [save](modules/save/index.ts) | createGameSave，自动保存、后台刷新、离线重试和云端恢复 |
 | [config](modules/config/index.ts) | 加载、校验与深度冻结 |
 | [pool](modules/pool/index.ts) | 对象复用与容量管理 |
-| [ads](modules/ads/index.ts) | 激励视频按位置检查，支持点击即播、展示回调和冷启动重试 |
+| [ads](modules/ads/index.ts) | 激励视频支持 disabled、mock 和 real，按广告位检查，支持点击即播、展示回调和冷启动重试 |
 | [environment](modules/environment/index.ts) | previewBuild 区分测试数据，isPreview 额外检查宿主环境 |
 | [preview](modules/preview/index.ts) | previewAd 可选测试驱动，仅 --preview 同步模拟实现 |
 | [share](modules/share/index.ts) | share 分享请求与可确认结果，shareMenu 菜单注册和解绑 |
@@ -160,9 +160,36 @@ if (snapshot.found) console.log(snapshot.value.get('coins'))
 
 按任务查看 [屏幕和平台示例](examples/release.ts) 及 [平台配置](examples/release.md)。只引入用到的接口。bridge 和 fullscreen 是自动解析的共享依赖。可用 `platform.supports` 探测接口，仍要处理拒绝、超时和账号未开通。Web 默认不模拟登录、广告、好友或云存档成功。
 
+## 激励视频三种模式
+
+游戏在 `assets/tenon-api.ts` 导出 `createAds` 和所需类型，例如 `export { createAds, type AdsConfig } from './tenon/ads/index'`。在游戏脚本中创建一次并复用实例。
+
+```ts
+import { createAds, type AdsConfig } from './tenon-api'
+
+const config: AdsConfig = { mode: 'mock', units: { bonus: '', revive: '' } }
+const ads = createAds(config, { showFirst: true })
+
+// 用 ads.isSupported('bonus') 控制按钮显隐。
+async function onBonusClick() {
+  const result = await ads.showRewarded('bonus')
+  return result.status === 'completed'
+}
+```
+
+| mode | 广告位与按钮 | 点击结果 |
+| --- | --- | --- |
+| `disabled` | 所有位置均不可用，游戏隐藏或禁用按钮 | 返回 `unavailable`，不请求广告 |
+| `mock` | 在允许的预览环境中，`units` 已声明的位置可用，ID 可以为空 | 默认直接返回 `completed`，不请求平台。正式构建或无法识别的环境返回 `unavailable` |
+| `real` | 按平台填写真实 ID。空 ID、未声明的位置或缺少宿主支持时不可用 | 只有宿主明确报告完整观看才返回 `completed`。没有填充、取消或出错都不发奖 |
+
+本地调试时先运行 `npm run tenon -- sync web --preview` 和 `npm run tenon -- check web --preview`，使用 localhost 或 127.0.0.1 打开。微信、抖音换用对应目标。可在配置中设置 `mockOutcome: 'cancelled'`、`'unavailable'` 或 `'noFill'`。最后一种保留按钮，点击才返回不可用。未声明的广告位始终不可用。
+
+上线前切到 `real` 并配置 ID，或选择 `disabled`。省略 `--preview` 重新同步和检查。销毁时调用 `ads.dispose()`。发奖前还要核对本局资格，防止连点和切局后重复发奖。旧式 `createAds({ bonus: '广告位 ID' })` 继续可用。三种模式只控制激励视频。
+
 ## 测试驱动
 
-仅需本地验证激励视频的游戏才导出 `previewAd`。运行 `npm run tenon -- sync web --preview`，在游戏里用 `createAds({ hint: 'test' }, { driver: previewAd('cancelled') })`，可选 completed、cancelled、unavailable（入口不可用）或 noFill（入口可用，点击后暂无广告）。测试驱动仍走相同的广告互斥和关闭判断。示例见 [initServices](examples/release.ts)。
+使用三种模式无需额外导出 `previewAd`。原有 `previewAd` 测试驱动仍可单独注入。模拟视频和真实视频共用全屏互斥、释放和关闭判断。示例见 [initServices](examples/release.ts)。
 
 - `--preview` 放在 sync、check、build、pack 命令末尾。预览包名带 `-preview-`，正式检查会拒绝预览清单。恢复正式构建时省略该参数。
 - 用 `previewBuild` 隔离榜单和统计。仅当 `isPreview()` 为真时能拿到模拟驱动，限 Web 回环地址、微信 develop/trial、[抖音 development/preview](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/foundation/system/system-information/tt-get-env-info-sync)。无法识别时返回 undefined，createAds 会按正常配置调用宿主。纯测试场景应先检查驱动是否存在。

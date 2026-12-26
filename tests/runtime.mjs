@@ -2,14 +2,16 @@ import ts from 'typescript'
 import path from 'node:path'
 import { read, pkg } from '../tools/files.mjs'
 // Execute the same relative layout as the CLI, injecting only engine/host objects.
-export function runtime(target = 'web', env = {}) {
+export function runtime(target = 'web', env = {}, preview = false) {
   const cache = new Map()
   function load(file) {
     if (file === 'cc') return env.cc ?? { _decorator: { ccclass: () => (type) => type }, Component: class {} }
     if (cache.has(file)) return cache.get(file)
     const exports = {}
     cache.set(file, exports)
-    const source = file.endsWith('/driver') ? file.replace('modules/', 'adapters/' + target + '/') : file
+    let source = file.endsWith('/driver') ? file.replace('modules/', 'adapters/' + target + '/') : file
+    if (preview && file === 'modules/environment/mode') source = 'modules/environment/preview'
+    if (preview && file === 'modules/preview/index') source = 'modules/preview/preview'
     const { outputText } = ts.transpileModule(read(pkg + '/' + source + '.ts'), {
       compilerOptions: {
         target: ts.ScriptTarget.ES2020,

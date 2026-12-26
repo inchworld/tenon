@@ -1,4 +1,4 @@
-import type { AdDriver, Video } from '../ads/index'
+import type { AdDriver, Video } from '../ad-driver/index'
 import { isPreview } from '../environment/index'
 export type Outcome = 'completed' | 'cancelled' | 'unavailable' | 'noFill'
 export function previewAd(outcome: Outcome): AdDriver | undefined {

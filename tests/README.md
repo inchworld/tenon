@@ -20,6 +20,10 @@
 
 改模块时可先跑对应的小测试，例如 `node --test --test-name-pattern="real settings example" tests/runtime.test.mjs`。完整验收仍执行 `npm test`。入口边界检查覆盖别名、缺少导出、渠道文本及宿主对象访问，安装测试检查 README 的本地链接。
 
+### 激励视频模式
+
+`node --test tests/ad-modes.test.mjs tests/hosts.test.mjs tests/integration.test.mjs` 验证禁用、空 ID 模拟完成、预览环境限制、无填充、连点和切局，以及两端真实驱动在伪宿主上的完成判断。安装测试分别编译三端正式和预览代码。执行 `npm run creator` 后，`npm run test:browser` 在 Web 正式包点击无 ID 的 Reward，检查返回 unavailable。在移动 Web 预览包点两次，检查第一次完成、第二次无资格且总共发奖一次。
+
 ### 简单存档与云同步
 
 `node --test tests/save.test.mjs tests/release.test.mjs` 检查合并写入、后台刷新、释放、坏档恢复、迁移、直连和服务端协议、离线重启、迟到的回执、并发冲突和用户隔离。平台 SDK 用替身，云环境权限仍需真机验证。安装测试编译 [autosave.ts](../examples/autosave.ts) 并检查预览禁用直连。Creator Web 正式包用实际计时器和 localStorage 验证自动保存后重开。
