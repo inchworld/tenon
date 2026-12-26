@@ -4,13 +4,13 @@ import { spawnSync } from 'node:child_process'
 import { run } from './sync.mjs'
 import { expect, json, stat, inventory, compare, digest } from './files.mjs'
 import { record, platforms, installExtras } from './audit.mjs'
-export function build(target, config) {
+export function build(target, config, preview = false) {
   const editor = process.env.CREATOR
   expect(editor && config, 'Set CREATOR and provide target and exported build config path')
   const opts = json(config)
   const out = 'build/' + target
   expect(
-    opts.platform === platforms[target] &&
+    (opts.platform === platforms[target] || (target === 'web' && opts.platform === 'web-mobile')) &&
       opts.outputName === target &&
       opts.buildPath === 'project://build' &&
       opts.sourceMaps === true &&
@@ -28,9 +28,9 @@ export function build(target, config) {
       'Use a fresh isolated checkout without previous builds or custom templates: ' + dir,
     )
   }
-  for (const key of Object.values(platforms))
+  for (const key of [...Object.values(platforms), 'web-mobile'])
     expect(key === opts.platform || !opts.packages[key], config + ': remove other platform ' + key)
-  const plan = run(target, true)
+  const plan = run(target, true, preview)
   const before = inventory('assets')
   const configHash = digest(config)
   const log = fs.openSync('.tenon/creator.log', 'w')
@@ -45,7 +45,7 @@ export function build(target, config) {
     status.status === 36,
     'Creator failed: ' + (status.error ?? status.status) + '; see .tenon/creator.log',
   )
-  run(target)
+  run(target, false, preview)
   const after = inventory('assets')
   // Creator may create metadata for new game files on first import.
   for (const key of Object.keys(after)) if (key.endsWith('.meta') && !before[key]) delete after[key]

@@ -82,3 +82,106 @@ export function recordRound() {
     dispose: recording.dispose,
   }
 }
+
+// Each function is independent. Export only the imports your game uses.
+import { createAds } from '../modules/ads/index'
+import { previewBuild } from '../modules/environment/index'
+import { previewAd } from '../modules/preview/index'
+import { createAnalytics } from '../modules/analytics/index'
+import { shareMenu } from '../modules/share/index'
+import { FrameRate, applyFrameRate } from '../modules/performance/index'
+import { frameStats } from '../modules/metrics/index'
+import { createPages, requireNode } from '../modules/pages/index'
+import { pageMargins, fitBackdrop } from '../modules/viewport/index'
+import { createHaptics } from '../modules/device/index'
+import { createStorage } from '../modules/storage/index'
+import { preload } from '../modules/asset/index'
+import type { createAudio } from '../modules/audio/index'
+import type { Prefab, AudioClip } from 'cc'
+
+export function initServices(unit: string, consent: boolean) {
+  const track = createAnalytics({
+    enabled: consent,
+    events: { shown: 'video_shown' },
+    common: { target: platform.target },
+  })
+  const driver = previewAd('cancelled')
+  const ads = createAds({ hint: driver ? 'test' : unit }, { driver, showFirst: true })
+  const board = createFriendRank(previewBuild ? 'test' : 'best', 'Best', { pageSize: 6, suffix: ' pts' })
+  const off = shareMenu(() => ({ title: 'Play', query: 'source=menu' }), { timeline: true })
+  return {
+    board, // await board.submitBest(n), await board.show(), board.page(1)
+    available: () => ads.isSupported('hint'),
+    request: () => ads.showRewarded('hint', () => track.track('shown')),
+    dispose() {
+      ads.dispose()
+      off?.()
+      board.hide()
+    },
+  }
+}
+export function pacing() {
+  const rate = new FrameRate(),
+    stats = frameStats()
+  let target = rate.resume()
+  applyFrameRate(target)
+  return {
+    resume() {
+      stats.reset()
+      applyFrameRate((target = rate.resume()))
+    },
+    interact() {
+      applyFrameRate((target = rate.interact()))
+    },
+    tick(dt: number, held: boolean) {
+      stats.sample(dt * 1000)
+      const next = rate.step(dt, held)
+      if (next !== target) applyFrameRate((target = next))
+    },
+    stats,
+  }
+}
+export function screen(parent: Node, content: Node, prefab: Prefab, cancel: () => void) {
+  const pages = createPages(parent)
+  const design = { width: 750, height: 1334 }
+  pages.mount(
+    prefab,
+    (node) => {
+      const move = pageMargins([requireNode(node, 'Heading')], [])
+      const background = requireNode(node, 'Backdrop')
+      return bindViewport(
+        content,
+        design,
+        (v) => {
+          move(v.extra)
+          fitBackdrop(background, content, design)
+        },
+        cancel,
+      )
+    },
+    true,
+  )
+  return pages
+}
+export function savedScore() {
+  return createStorage('demo')
+    .slot('score', {
+      version: 1,
+      valid: (n): n is number => Number.isSafeInteger(n),
+      legacy: { key: 'old-score', decode: JSON.parse },
+    })
+    .read()
+}
+export function sounds(audio: ReturnType<typeof createAudio>, load: (name: string) => Promise<void>) {
+  const pulse = createHaptics()
+  return {
+    warm: () => preload(['click', 'pop'], load, 2),
+    play(clip: AudioClip) {
+      void pulse()
+      audio.oneShot(clip, 0.7)
+    },
+    update(dt: number, busy: boolean) {
+      audio.duck(busy ? 0.4 : 1, Math.min(1, dt * 10))
+    },
+  }
+}

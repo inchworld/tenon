@@ -12,7 +12,7 @@ export const driver = {
       update: ['getUpdateManager'],
       analytics: ['reportAnalytics'],
       interstitial: ['createInterstitialAd'],
-      rank: ['setImRankData', 'getImRankList'],
+      rank: ['login', 'setImRankData', 'getImRankList'],
       sidebar: ['checkScene', 'navigateToScene'],
       recording: ['getGameRecorderManager', 'shareAppMessage'],
       vibrate: ['vibrateShort'],

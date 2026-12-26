@@ -12,9 +12,23 @@ export function submit(key: string, score: number) {
       : undefined,
   )
 }
-export async function show(key: string, title: string) {
+import type { RankOptions } from './index'
+export async function show(key: string, title: string, options: RankOptions, active: () => boolean) {
+  if (options.relation && options.relation !== 'friend') throw Error('unsupported')
   if (typeof wx === 'undefined' || !wx.getOpenDataContext) throw Error('unsupported')
   if (wx.authorize)
     await invoke<void>((cb) => wx.authorize!({ ...cb, scope: 'scope.WxFriendInteraction' }), 60000)
-  wx.getOpenDataContext().postMessage({ type: 'tenon-rank', key, title })
+  if (active())
+    wx.getOpenDataContext().postMessage({
+      type: 'tenon-rank',
+      key,
+      title,
+      pageSize: options.pageSize,
+      suffix: options.suffix,
+    })
+}
+export function control(key: string, delta: number) {
+  if (typeof wx === 'undefined' || !wx.getOpenDataContext) return false
+  wx.getOpenDataContext().postMessage({ type: 'tenon-rank', key, action: delta ? 'page' : 'hide', delta })
+  return true
 }

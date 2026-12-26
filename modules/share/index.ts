@@ -1,9 +1,12 @@
-import { send } from './driver'
+import { send, menu } from './driver'
 export interface ShareContent {
   title: string
   imageUrl?: string
   query?: string
   url?: string
+  templateId?: string
+  desc?: string
+  invite?: boolean
 }
 /** requested = dispatched without a result API. confirmed = host confirmed, not recipient delivery. */
 export type ShareStatus = 'requested' | 'confirmed' | 'unknown' | 'cancelled' | 'unsupported' | 'error'
@@ -21,4 +24,12 @@ export function share(content: ShareContent, timeoutMs = 30000, sender: Sender =
       done('error')
     }
   })
+}
+
+/** Register from application startup. Release on shutdown. */
+export function shareMenu(
+  card: () => ShareContent,
+  options: { timeline?: boolean; onError?: () => void } = {},
+): (() => void) | undefined {
+  return menu(card, !!options.timeline, () => options.onError?.()) || undefined
 }

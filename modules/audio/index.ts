@@ -13,7 +13,7 @@ function volume(n: number) {
 /** Supply two distinct game-owned sources without playOnAwake. One interruptible effect channel. */
 export function createAudio(
   music: Channel,
-  effects: Channel,
+  effects: Channel & Partial<Pick<AudioSource, 'playOneShot'>>,
   initial: Partial<Volumes> = {},
   subscribe = onForeground,
 ) {
@@ -21,6 +21,7 @@ export function createAudio(
   let muted = initial.muted ?? false,
     m = volume(initial.music ?? 1),
     s = volume(initial.effects ?? 1)
+  let gain = 1
   let foreground = true,
     paused = false,
     ads = 0,
@@ -35,7 +36,7 @@ export function createAudio(
   }
   function update() {
     if (disposed) return
-    music.volume = muted ? 0 : m
+    music.volume = muted ? 0 : m * gain
     effects.volume = muted ? 0 : s
     const next = audible() && wanted
     if (!audible()) stopEffect()
@@ -96,6 +97,17 @@ export function createAudio(
       update()
     },
     stopMusic,
+    /** Relative to user volume. Pass dt * speed for gradual changes. */
+    duck(ratio: number, blend = 1) {
+      gain += (volume(ratio) - gain) * volume(blend)
+      if (!disposed) music.volume = muted ? 0 : m * gain
+    },
+    /** Fire and forget. Already playing one-shots cannot be interrupted. */
+    oneShot(clip: AudioClip, level = 1) {
+      if (!audible() || !s || !effects.playOneShot) return false
+      effects.playOneShot(clip, volume(level))
+      return true
+    },
     playEffect(clip: AudioClip) {
       if (!audible()) return
       stopEffect()

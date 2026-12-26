@@ -36,34 +36,47 @@ export type { RewardedResult } from './tenon/ads/index'
 | [core](modules/core/index.ts) | 事件、计时和逆序清理 |
 | [platform](modules/platform/index.ts) | 构建目标与宿主能力 |
 | [lifecycle](modules/lifecycle/index.ts) | 订阅前后台变化 |
-| [asset](modules/asset/index.ts) | Bundle 请求合并与资源租用 |
+| [asset](modules/asset/index.ts) | Bundle 请求合并、租用和限并发预热 preload |
 | [ui](modules/ui/index.ts) | 弹窗队列、分层与 Prefab 输入遮罩 |
-| [audio](modules/audio/index.ts) | 音乐、音效、暂停和广告占用 |
-| [storage](modules/storage/index.ts) | 游戏隔离的版本化 JSON 存档 |
+| [pages](modules/pages/index.ts) | createPages 挂载和缓存 Prefab，requireNode 校验节点路径和组件 |
+| [audio](modules/audio/index.ts) | 音乐、可打断音效、oneShot 叠播、duck 压低背景音、广告占用 |
+| [storage](modules/storage/index.ts) | 版本化 JSON、legacy 旧存档导入、rawStore 原始键值 |
 | [config](modules/config/index.ts) | 加载、校验与深度冻结 |
 | [pool](modules/pool/index.ts) | 对象复用与容量管理 |
-| [ads](modules/ads/index.ts) | 单次激励视频，广告位由游戏按目标传入 |
-| [share](modules/share/index.ts) | 分享请求与可确认结果 |
-| [device](modules/device/index.ts) | deviceInfo、onWindowResize、vibrate，系统、窗口、安全区和振动 |
-| [viewport](modules/viewport/index.ts) | bindViewport、fitSurface、edgeOffset，按设计尺寸缩放、避让胶囊和处理长屏 |
+| [ads](modules/ads/index.ts) | 激励视频按位置检查，支持点击即播、展示回调和冷启动重试 |
+| [environment](modules/environment/index.ts) | previewBuild 区分测试数据，isPreview 额外检查宿主环境 |
+| [preview](modules/preview/index.ts) | previewAd 可选测试驱动，仅 --preview 同步模拟实现 |
+| [share](modules/share/index.ts) | share 分享请求与可确认结果，shareMenu 菜单注册和解绑 |
+| [device](modules/device/index.ts) | deviceInfo、onWindowResize、vibrate、createHaptics 振动节流 |
+| [performance](modules/performance/index.ts) | FrameRate 自动降档、交互恢复，applyFrameRate 设置引擎与宿主帧率 |
+| [metrics](modules/metrics/index.ts) | frameStats 固定内存统计慢帧、P95、P99、绘制次数与纹理峰值 |
+| [viewport](modules/viewport/index.ts) | bindViewport、fitSurface、fitBackdrop、pageMargins，安全区、全屏背景与长屏边距 |
 | [launch](modules/launch/index.ts) | launchOptions、currentEntry、onEntry，冷启动、热启动和分享参数 |
 | [sidebar](modules/sidebar/index.ts) | hasSidebar、openSidebar、fromSidebar，抖音侧边栏复访 |
 | [banner](modules/banner/index.ts) | createBanner，微信原生模板或旧 Banner、抖音 Banner |
 | [interstitial](modules/interstitial/index.ts) | createInterstitial，插屏与激励视频互斥 |
 | [update](modules/update/index.ts) | onUpdate、applyUpdate，更新就绪后由游戏确认重启 |
-| [analytics](modules/analytics/index.ts) | reportEvent，按游戏授权和平台事件配置上报 |
+| [analytics](modules/analytics/index.ts) | reportEvent、createAnalytics，按授权开关、事件映射与公共字段上报 |
 | [login](modules/login/index.ts) | login 获取临时凭证，服务端换取会话 |
 | [cloud](modules/cloud/index.ts) | createCloudSave，云函数读写、版本冲突和数据校验 |
-| [rank](modules/rank/index.ts) | createFriendRank，微信开放数据域、抖音好友榜 |
+| [rank](modules/rank/index.ts) | createFriendRank，按最佳分串行上报、微信子域翻页、抖音好友榜和总榜 |
 | [recording](modules/recording/index.ts) | recordGame，抖音录屏分享和微信原生对局回放按钮 |
 
 参考 [启动](examples/start.ts)、[设置](examples/settings.ts)、[奖励](examples/reward.ts)。在游戏侧从 tenon-api 相对导入。启动入口管理应用服务，场景、回合和界面分别清理自己的资源。
 
-按任务查看 [屏幕和平台示例](examples/release.ts) 及 [平台配置](examples/release.md)。只引入用到的接口。bridge 和 fullscreen 是自动解析的共享依赖。可用 `platform.supports` 探测接口，仍要处理拒绝、超时和账号未开通。Web 不模拟登录、广告、好友或云存档成功。
+按任务查看 [屏幕和平台示例](examples/release.ts) 及 [平台配置](examples/release.md)。只引入用到的接口。bridge 和 fullscreen 是自动解析的共享依赖。可用 `platform.supports` 探测接口，仍要处理拒绝、超时和账号未开通。Web 默认不模拟登录、广告、好友或云存档成功。
+
+## 测试驱动
+
+仅需本地验证激励视频的游戏才导出 `previewAd`。运行 `npm run tenon -- sync web --preview`，在游戏里用 `createAds({ hint: 'test' }, { driver: previewAd('cancelled') })`，可选 completed、cancelled 或 unavailable。测试驱动仍走相同的广告互斥和关闭判断。示例见 [initServices](examples/release.ts)。
+
+- `--preview` 放在 sync、check、build、pack 命令末尾。预览包名带 `-preview-`，正式检查会拒绝预览清单。恢复正式构建时省略该参数。
+- 用 `previewBuild` 隔离榜单和统计。仅当 `isPreview()` 为真时能拿到模拟驱动，限 Web 回环地址、微信 develop/trial、[抖音 development/preview](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/foundation/system/system-information/tt-get-env-info-sync)。无法识别时返回 undefined，createAds 会按正常配置调用宿主。纯测试场景应先检查驱动是否存在。
+- 没有引入预览能力的游戏无需配置环境。游戏仍负责广告位、发奖资格、防重复与存档时机。
 
 ## 本地构建和打包
 
-每个目标用独立干净检出，设置 CREATOR 指向 3.8.8 可执行文件。用 Creator 导出目标配置，启用 sourceMaps、关闭 debug，buildPath 设为 project://build，outputName 使用 web、wechat 或 douyin。游戏 .gitignore 加上 /build/ 和 /releases/。
+每个目标用独立干净检出，设置 CREATOR 指向 3.8.8 可执行文件。用 Creator 导出目标配置，启用 sourceMaps、关闭 debug，buildPath 设为 project://build，outputName 使用 web、wechat 或 douyin。Web 配置可以选 web-desktop 或 web-mobile。游戏 .gitignore 加上 /build/ 和 /releases/。
 
 ```sh
 npm ci

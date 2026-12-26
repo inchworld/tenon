@@ -89,23 +89,43 @@ panel[4] = {
 }
 write(assets + 'resources/Panel.prefab', JSON.stringify(panel, null, 2))
 const before = digest(assets + 'resources/Panel.prefab')
-function build(dir, target) {
+function build(dir, target, mobile = false) {
   const result = spawnSync(
     process.execPath,
-    ['node_modules/@inchworld/tenon/tools/tenon.mjs', 'build', target, 'config/' + target + '.json'],
+    [
+      'node_modules/@inchworld/tenon/tools/tenon.mjs',
+      'build',
+      target,
+      'config/' + target + '.json',
+      ...(mobile ? ['--preview'] : []),
+    ],
     { cwd: dir, stdio: 'inherit' },
   )
   assert.equal(result.status, 0)
-  console.log(npm(dir, 'run', 'tenon', '--', 'check', target, '--out', 'build/' + target))
-  console.log(npm(dir, 'run', 'tenon', '--', 'pack', target))
+  console.log(
+    npm(
+      dir,
+      'run',
+      'tenon',
+      '--',
+      'check',
+      target,
+      '--out',
+      'build/' + target,
+      ...(mobile ? ['--preview'] : []),
+    ),
+  )
+  if (mobile) assert.throws(() => npm(dir, 'run', 'tenon', '--', 'pack', target), /mode.ts|preview/)
+  console.log(npm(dir, 'run', 'tenon', '--', 'pack', target, ...(mobile ? ['--preview'] : [])))
   const file = fs.readdirSync(dir + '/releases').find((name) => name.startsWith(target + '-'))
   assert(file)
+  assert.equal(file.includes('-preview-'), mobile)
   const zip = unzipSync(fs.readFileSync(dir + '/releases/' + file))
   assert(zip[target === 'web' ? 'index.html' : 'game.js'])
   assert(!Object.keys(zip).some((key) => key.endsWith('.map')))
   assert.equal(!!zip['openDataContext/index.js'], target === 'wechat')
   if (target === 'douyin') assert(Buffer.from(zip['game.js']).toString().includes('__tenonEntry'))
-  if (target === 'web') {
+  if (target === 'web' && !mobile) {
     const preview = spawnSync(process.execPath, [pkg + '/tests/preview.cjs', dir + '/build/web'], {
       stdio: 'inherit',
     })
@@ -123,10 +143,21 @@ assert.equal(
 )
 const head = commit(base, 'upgrade')
 console.log('Game commit', head)
-for (const target of ['web', 'wechat', 'douyin']) {
+for (const target of ['web', 'mobile', 'wechat', 'douyin']) {
   const dir = root + '/' + target
   git(root, 'clone', '-q', base, dir)
   npm(dir, 'ci')
+  if (target === 'mobile') {
+    const file = dir + '/config/web.json',
+      options = json(file)
+    delete options.packages['web-desktop']
+    options.platform = 'web-mobile'
+    options.packages['web-mobile'] = { orientation: 'portrait' }
+    write(file, JSON.stringify(options))
+    commit(dir, 'mobile')
+    build(dir, 'web', true)
+    continue
+  }
   build(dir, target)
   assert.equal(digest(dir + '/assets/resources/Panel.prefab'), before)
   if (target !== 'web') {

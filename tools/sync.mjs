@@ -114,7 +114,7 @@ function replace(files, plan) {
   }
   fs.rmSync(dir, { recursive: true })
 }
-export function run(target, sync = false) {
+export function run(target, sync = false, preview = false) {
   expect(['web', 'wechat', 'douyin'].includes(target), 'Expected web, wechat or douyin')
   expect(stat('assets')?.isDirectory() && stat(api)?.isFile(), 'Create ' + api + ' first')
   for (const name of list('assets'))
@@ -127,7 +127,7 @@ export function run(target, sync = false) {
   const last = stat(manifest) ? json(manifest) : null
   const previous = last?.files ?? {}
   verify(previous)
-  const files = graph(target)
+  const files = graph(target, preview)
   validate(files, previous)
   const hashes = Object.create(null)
   for (const [key, file] of files) {
@@ -135,7 +135,7 @@ export function run(target, sync = false) {
     if (key.endsWith('.meta') && key !== '.meta' && !files.has(key.slice(0, -5)))
       hashes[key.slice(0, -5)] = 'dir'
   }
-  const plan = { commit, target, entry: digest(api), files: hashes }
+  const plan = { commit, target, ...(preview ? { preview: true } : {}), entry: digest(api), files: hashes }
   if (JSON.stringify(plan) !== JSON.stringify(last)) {
     if (!sync) {
       compare(hashes, previous, root)

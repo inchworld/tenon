@@ -59,3 +59,31 @@ export function createAssets(loader: Loader = load) {
     },
   }
 }
+
+/** Bounded warmup. Existing loads finish even when the limit falls. */
+export async function preload<T>(
+  items: readonly T[],
+  load: (item: T) => Promise<unknown>,
+  concurrency = 3,
+  constrained = () => false,
+) {
+  if (!Number.isInteger(concurrency) || concurrency < 1) throw RangeError('Invalid concurrency')
+  const failed: T[] = []
+  let next = 0
+  const running = new Set<Promise<void>>()
+  async function start(item: T) {
+    try {
+      await load(item)
+    } catch {
+      failed.push(item)
+    }
+  }
+  while (next < items.length || running.size) {
+    while (next < items.length && running.size < (constrained() ? 1 : concurrency)) {
+      const task = start(items[next++]).finally(() => running.delete(task))
+      running.add(task)
+    }
+    await Promise.race(running)
+  }
+  return failed
+}

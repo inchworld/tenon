@@ -42,7 +42,9 @@ function extras(plan) {
       : ''
   const rank =
     plan.target === 'wechat' && plan.files['rank/driver.ts']
-      ? normalize(read(pkg + '/adapters/wechat/rank/open.js'))
+      ? normalize(read(pkg + '/adapters/wechat/rank/bind.js')) +
+        '\n' +
+        normalize(read(pkg + '/adapters/wechat/rank/open.js'))
       : ''
   return { early, rank }
 }
@@ -66,17 +68,18 @@ export function installExtras(out, plan) {
     write(out + '/openDataContext/index.js', rank)
   }
 }
-function trace(out, plan, files, bridge) {
+function trace(out, plan, files, bridge, platform) {
   const { early, rank } = extras(plan)
   const target = plan.target
   const settings = json(out + '/src/settings.json')
   expect(
     settings.CocosEngine === '3.8.8' &&
-      settings.engine.platform === platforms[target] &&
+      (platform === platforms[target] || (target === 'web' && platform === 'web-mobile')) &&
+      settings.engine.platform === platform &&
       settings.engine.debug === false,
     out +
       '/src/settings.json: expected Creator 3.8.8 ' +
-      platforms[target] +
+      platform +
       ', actual ' +
       settings.CocosEngine +
       ' ' +
@@ -85,6 +88,9 @@ function trace(out, plan, files, bridge) {
   const bootstrap = {
     'application.js': '359f85dd922e2568aa991af95a5c356a0102042c8918252987bfbd37f2153eb2',
     ...templates[target],
+    ...(platform === 'web-mobile'
+      ? { 'index.js': '4317cb547b4d105f69346b925d961df7f951002fd5a4aaae807a361aa1ad49cd' }
+      : {}),
   }
   for (const rel of Object.keys(bootstrap)) expect(files[rel], out + ': missing ' + rel)
   if (target !== 'web') {
@@ -211,16 +217,17 @@ function trace(out, plan, files, bridge) {
   return { sources, engineStrings }
 }
 export function record(out, plan, config) {
+  const platform = json(config).platform
   const logs = 'temp/builder/log'
   const log = fs
     .readdirSync(logs)
-    .filter((x) => x.startsWith(platforms[plan.target]))
+    .filter((x) => x.startsWith(platform))
     .sort()
     .at(-1)
   const lines = read(logs + '/' + log).split(/[\r\n]+/)
   const actual = JSON.parse(lines[lines.findIndex((x) => x.includes('Start build task, options:')) + 1])
   expect(
-    actual.platform === platforms[plan.target] &&
+    actual.platform === platform &&
       actual.sourceMaps &&
       actual.outputName === plan.target &&
       lines.some((x) => x.includes('Build with Cocos Creator 3.8.8')) &&
@@ -229,7 +236,7 @@ export function record(out, plan, config) {
   )
   const files = inventory(out)
   const bridge = lines.find((line) => line.includes('[RB] active core '))?.match(/sha256=([a-f0-9]{64})/)?.[1]
-  const evidence = trace(out, plan, files, bridge)
+  const evidence = trace(out, plan, files, bridge, platform)
   const result = {
     out: canonical(out),
     time: new Date().toISOString(),
@@ -258,7 +265,7 @@ export function checkOutput(out, plan) {
   compare(built.assets, inventory('assets'), 'assets')
   const files = inventory(out)
   compare(built.files, files, out)
-  trace(out, plan, files, built.bridge)
+  trace(out, plan, files, built.bridge, json(built.config).platform)
   console.log(
     'Verified',
     Object.keys(files).length,

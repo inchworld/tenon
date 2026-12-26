@@ -1,5 +1,6 @@
 import { driver } from './driver'
 
+export const rawStore: Store = driver
 export interface Store {
   get(key: string): string | null
   set(key: string, value: string): void
@@ -9,6 +10,8 @@ export interface Store {
 export interface Schema<T> {
   version: number
   valid(value: unknown): value is T
+  /** Read once when the slot is pristine. Keep the original key for rollback. */
+  legacy?: { key: string; decode(raw: string): unknown }
   migrate?: Record<number, (value: unknown) => unknown>
 }
 export type Snapshot<T> =
@@ -65,6 +68,7 @@ export function createStorage(gameId: string, store: Store = driver) {
       const raw = JSON.stringify({ version: schema.version, value })
       const row = decode(raw)
       if (!row || !schema.valid(row.value)) throw Error(key + ': invalid value')
+      if (old?.raw === raw && !old.recovered && !old.interrupted) return
       verified(pending, raw)
       if (old && !old.recovered) verified(backup, old.raw)
       verified(key, raw)
@@ -73,7 +77,16 @@ export function createStorage(gameId: string, store: Store = driver) {
     return {
       read(): Snapshot<T> {
         const old = current()
-        if (!old) return { found: false }
+        if (!old) {
+          const legacy = schema.legacy
+          if (!legacy) return { found: false }
+          const raw = store.get(legacy.key)
+          if (raw === null) return { found: false }
+          const value = legacy.decode(raw)
+          if (!schema.valid(value)) throw Error(key + ': invalid legacy save')
+          commit(value, null)
+          return { found: true, value, recovered: false, interrupted: false }
+        }
         let value = old.value
         for (let v = old.version; v < schema.version; v++) {
           const step = schema.migrate?.[v]

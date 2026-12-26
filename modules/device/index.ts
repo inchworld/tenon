@@ -21,3 +21,15 @@ export async function vibrate(type: Pulse | 'long' = 'light') {
     return false
   }
 }
+
+/** A single limiter for all UI and gameplay vibrations. */
+export function createHaptics(intervalMs = 85, now = Date.now) {
+  if (!Number.isFinite(intervalMs) || intervalMs < 0) throw RangeError('Invalid pulse interval')
+  let last = -Infinity
+  return (type: Pulse | 'long' = 'light') => {
+    const time = now()
+    if (time >= last && time - last < intervalMs) return Promise.resolve(false)
+    last = time
+    return vibrate(type)
+  }
+}

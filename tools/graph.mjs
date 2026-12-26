@@ -60,7 +60,7 @@ export function inspectGame(file) {
   })
 }
 
-export function graph(target) {
+export function graph(target, preview = false) {
   const entry = parse(api)
   const outputs = new Map()
   const parsed = new Map([['/' + api, entry]])
@@ -94,7 +94,12 @@ export function graph(target) {
     }
     assets(base)
     function follow(rel, node, privateFile = false) {
-      const file = (privateFile ? adapter : base) + '/' + rel + '.ts'
+      const original = (privateFile ? adapter : base) + '/' + rel + '.ts'
+      const alternate =
+        preview &&
+        !privateFile &&
+        ((id === 'environment' && rel === 'mode') || (id === 'preview' && rel === 'index'))
+      const file = alternate ? base + '/preview.ts' : original
       const dest = id + '/' + rel + '.ts'
       if (!stat(file)?.isFile() || !list(path.dirname(file)).includes(path.basename(file)))
         at(node, 'Missing ' + target + ' source ' + file)
@@ -102,7 +107,8 @@ export function graph(target) {
         if (outputs.get(dest) !== file) at(node, 'Conflicting adapter file ' + dest)
         return
       }
-      include(dest, file)
+      put(dest, file)
+      put(dest + '.meta', original + '.meta')
       const ast = parse(file)
       parsed.set('/assets/tenon/' + dest, ast)
       inspect(ast, privateFile ? 'adapter' : 'module', target, (ref, token) => {

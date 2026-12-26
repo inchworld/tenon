@@ -11,8 +11,8 @@ export interface RewardedResult {
   readonly code?: string
 }
 export interface RewardedAds {
-  isSupported(): boolean
-  showRewarded(placement: string): Promise<RewardedResult>
+  isSupported(placement?: string): boolean
+  showRewarded(placement: string, onShown?: () => void): Promise<RewardedResult>
   dispose(): void
 }
 export interface Video {
@@ -38,14 +38,20 @@ export function createAds(
     driver?: AdDriver
     timeoutMs?: number
     clock?: Clock
+    /** Start show() in the click handler. Retry once after loading a cold instance. */
+    showFirst?: boolean
   } = {},
 ): RewardedAds {
   const host: AdDriver = options.driver ?? driver
+  const unit = (key: string) =>
+    Object.prototype.hasOwnProperty.call(units, key) && typeof units[key] === 'string'
+      ? units[key].trim()
+      : ''
   let disposed = false
   let abort: (() => void) | undefined
   return {
-    isSupported: () => !disposed && host.supported(),
-    showRewarded(placement) {
+    isSupported: (key) => !disposed && host.supported() && (key === undefined || !!unit(key)),
+    showRewarded(placement, onShown) {
       const requestId = String(++sequence)
       const result = (status: RewardedStatus, code?: string): RewardedResult => ({
         status,
@@ -54,7 +60,7 @@ export function createAds(
         ...(code ? { code } : {}),
       })
       if (disposed) return Promise.resolve(result('disposed'))
-      const id = units[placement]
+      const id = unit(placement)
       if (!id || typeof id !== 'string') return Promise.resolve(result('unavailable'))
       const unlock = claimFullscreen()
       if (!unlock) return Promise.resolve(result('busy'))
@@ -78,25 +84,40 @@ export function createAds(
           const video = host.create(id)
           if (!video) return finish('unavailable')
           scope.own(() => host.reset(video))
-          let showing = false
+          let showing = false,
+            notified = false
+          function shown() {
+            if (scope.disposed || notified) return
+            notified = true
+            try {
+              onShown?.()
+            } catch {
+              /* Telemetry cannot affect rewards. */
+            }
+          }
           const close = (data?: { isEnded?: boolean; adUnitId?: string }) => {
-            if (showing && (!data?.adUnitId || data.adUnitId === id))
+            if (!scope.disposed && showing && (!data?.adUnitId || data.adUnitId === id)) {
+              shown()
               finish(data?.isEnded === true ? 'completed' : 'cancelled')
+            }
           }
           scope.after(options.timeoutMs ?? 120000, () => finish('timeout'))
           scope.own(() => video.offClose?.(close))
           video.onClose(close)
           scope.own(() => video.offError?.(fail))
           video.onError(fail)
-          if (!scope.disposed)
-            void video
-              .load()
-              .then(() => {
-                if (scope.disposed) return
-                showing = true
-                return video.show()
-              })
-              .catch(fail)
+          const show = () => {
+            if (scope.disposed) return
+            showing = true
+            return video.show().then(shown)
+          }
+          const load = () => {
+            if (scope.disposed) return
+            showing = false
+            return video.load().then(show)
+          }
+          if (options.showFirst) void show()?.catch(load).catch(fail)
+          else void load()?.catch(fail)
         } catch (e) {
           fail(e)
         }

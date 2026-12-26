@@ -1,13 +1,45 @@
-import { submit, show } from './driver'
-/** Prefer a game-owned best score. Scores are never read back into the main domain. */
-export function createFriendRank(key: string, title = '') {
+import { submit, show, control } from './driver'
+export interface RankOptions {
+  relation?: 'friend' | 'all' | 'default'
+  suffix?: string
+  pageSize?: number
+}
+/** Keep a single instance per user and key. Use one write strategy per instance. */
+export function createFriendRank(key: string, title = '', options: RankOptions = {}) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) throw Error('Invalid rank key')
+  const size = options.pageSize ?? 10
+  if (!Number.isInteger(size) || size < 1 || size > 100) throw RangeError('Invalid page size')
+  let revision = 0,
+    best = -1
+  let tail = Promise.resolve()
+  function write(score: number, onlyBest: boolean) {
+    if (!Number.isInteger(score) || score < 0 || score >= 2147483647)
+      return Promise.reject(new RangeError('Invalid rank score'))
+    const job = tail.then(async () => {
+      if (onlyBest && score <= best) return false
+      await submit(key, score)
+      best = score
+      return true
+    })
+    tail = job.then(
+      () => {},
+      () => {},
+    )
+    return job
+  }
   return {
     async submit(score: number) {
-      if (!Number.isInteger(score) || score < 0 || score >= 2147483647) throw RangeError('Invalid rank score')
-      await submit(key, score)
+      await write(score, false)
     },
-    /** Returns when dispatched. Bind a SubContextView for the shared canvas. */
-    show: () => show(key, title),
+    submitBest: (score: number) => write(score, true),
+    show() {
+      const ticket = ++revision
+      return show(key, title, options, () => revision === ticket)
+    },
+    page: (delta: 1 | -1) => control(key, delta),
+    hide() {
+      revision++
+      return control(key, 0)
+    },
   }
 }

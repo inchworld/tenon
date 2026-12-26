@@ -1,4 +1,4 @@
-import { sys, view, game, Game, type Node } from 'cc'
+import { sys, view, game, Game, Widget, type Node } from 'cc'
 import { deviceInfo, onWindowResize, type DeviceInfo } from '../device/index'
 import { createScope } from '../core/index'
 export interface Design {
@@ -93,7 +93,15 @@ export function safeViewport(design: Design) {
   })
 }
 /** Use a top-left anchored content node under a centered full-screen Canvas. */
-export function bindViewport(root: Node, design: Design, layout?: (surface: Surface) => void) {
+export function bindViewport(
+  root: Node,
+  design: Design,
+  layout?: (surface: Surface) => void,
+  beforeChange?: () => void,
+) {
+  let frameWidth = 0,
+    frameHeight = 0,
+    previous: Surface | undefined
   const scope = createScope()
   let cancel = () => {}
   function refresh() {
@@ -102,6 +110,21 @@ export function bindViewport(root: Node, design: Design, layout?: (surface: Surf
       if (scope.disposed) return
       const v = safeViewport(design)
       if (v) {
+        if (beforeChange) {
+          const frame = view.getFrameSize()
+          const changed =
+            previous &&
+            (frame.width !== frameWidth ||
+              frame.height !== frameHeight ||
+              Math.abs(previous.x - v.x) > 0.01 ||
+              Math.abs(previous.y - v.y) > 0.01 ||
+              Math.abs(previous.scale - v.scale) > 0.0001)
+          previous = v
+          frameWidth = frame.width
+          frameHeight = frame.height
+          if (changed) beforeChange()
+          if (scope.disposed) return
+        }
         root.setScale(v.scale, v.scale, 1)
         root.setPosition(v.x, v.y, root.position.z)
         layout?.(v)
@@ -124,5 +147,39 @@ export function bindViewport(root: Node, design: Design, layout?: (surface: Surf
   } catch (error) {
     scope.dispose()
     throw error
+  }
+}
+
+/** For a centered backdrop under a page centered inside the safe content. */
+export function fitBackdrop(node: Node, root: Node, design: Design) {
+  const { width, height } = view.getVisibleSize(),
+    scale = root.scale.x
+  if (!(scale > 0 && width > 0 && height > 0)) return
+  const cover = Math.max(width / design.width, height / design.height) / scale
+  node.setScale(cover, cover, 1)
+  node.setPosition(
+    -root.position.x / scale - design.width / 2,
+    -root.position.y / scale + design.height / 2,
+    node.position.z,
+  )
+}
+/** Capture once per mounted prefab. Reapply after animations or pass zero to reset. */
+export function pageMargins(upper: readonly Node[], lower: readonly Node[], limit = 36) {
+  function capture(node: Node, above: boolean) {
+    const widget = node.getComponent(Widget)
+    const start = widget ? (above ? widget.top : widget.bottom) : node.position.y
+    return (distance: number) => {
+      if (!node.isValid) return
+      if (widget) {
+        if (above) widget.top = start - distance
+        else widget.bottom = start - distance
+        widget.updateAlignment()
+      } else node.setPosition(node.position.x, start + (above ? distance : -distance), node.position.z)
+    }
+  }
+  const align = [...upper.map((n) => capture(n, true)), ...lower.map((n) => capture(n, false))]
+  return (extra: number) => {
+    const distance = edgeOffset(extra, limit)
+    for (const move of align) move(distance)
   }
 }

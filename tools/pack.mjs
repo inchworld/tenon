@@ -4,8 +4,8 @@ import { checkOutput } from './audit.mjs'
 import { run } from './sync.mjs'
 import { stat, hash, expect } from './files.mjs'
 
-export function pack(target) {
-  const plan = run(target)
+export function pack(target, preview = false) {
+  const plan = run(target, false, preview)
   const root = 'build/' + target
   const { files, game } = checkOutput(root, plan)
   const entries = Object.create(null)
@@ -24,7 +24,14 @@ export function pack(target) {
   const zip = zipSync(entries, { level: 6 })
   stat('releases')
   fs.mkdirSync('releases', { recursive: true })
-  const file = 'releases/' + target + '-' + game.slice(0, 12) + '-' + hash(zip).slice(0, 12) + '.zip'
+  const file =
+    'releases/' +
+    target +
+    (preview ? '-preview-' : '-') +
+    game.slice(0, 12) +
+    '-' +
+    hash(zip).slice(0, 12) +
+    '.zip'
   if (stat(file)) expect(hash(fs.readFileSync(file)) === hash(zip), 'Archive exists: ' + file)
   else fs.writeFileSync(file, zip, { flag: 'wx' })
   console.log(file, zip.length, 'bytes')

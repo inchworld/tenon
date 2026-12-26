@@ -104,6 +104,40 @@ test('A/B/E | independent npm Git installs, target switches, update, npm ci roll
     assert.deepEqual(ids, original.ids)
     behavior()
   }
+  const release = snapshot(a)
+  assert(!read(out + '/preview/index.ts').includes('isEnded'))
+  for (const target of ['web', 'wechat', 'douyin']) {
+    bin(a, 'sync', target, '--preview')
+    bin(a, 'check', target, '--preview')
+    fails(() => check(a, target), /mode.ts|preview|manifest/)
+    assert.equal(current().preview, true)
+    assert.equal(current().files['preview/index.ts.meta'], original.files['preview/index.ts.meta'])
+    compile(a)
+    const exe = `const assert=require('node:assert/strict')
+    const {previewAd}=require('./dist/tenon/preview/index.js')
+    const {createAds}=require('./dist/tenon/ads/index.js')
+    assert.equal(previewAd('completed'),undefined)
+    let live=true
+    global.location={hostname:'example.com'}
+    global.wx={getAccountInfoSync:()=>({miniProgram:{envVersion:live?'release':'trial'}})}
+    global.tt={getEnvInfoSync:()=>({microapp:{envType:live?'production':'preview'}})}
+    assert.equal(previewAd('completed'),undefined)
+    live=false
+    global.location.hostname='localhost'
+    async function run(){
+      for(const status of ['completed','cancelled','unavailable']){
+        const driver=previewAd(status)
+        assert(driver)
+        const ads=createAds({hint:'test'},{driver})
+        assert.equal((await ads.showRewarded('hint')).status,status)
+        ads.dispose()
+      }
+    }
+    run().catch(e=>{console.error(e);process.exitCode=1})`
+    execFileSync(process.execPath, ['-e', exe], { cwd: a })
+  }
+  sync(a)
+  assert.deepEqual(snapshot(a), release)
   const before = snapshot(a)
   const saved = packageFiles.map((f) => read(a + f))
   npm(a, 'install', '@inchworld/tenon@' + url + second)

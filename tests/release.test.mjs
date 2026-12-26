@@ -323,6 +323,9 @@ for (const target of ['wechat', 'douyin']) {
           getOpenDataContext: () => ({ postMessage: (m) => (message = m) }),
         }
       : {
+          login(o) {
+            o.success({ code: 'ok' })
+          },
           setImRankData(o) {
             score = Number(o.value)
             assert.equal(o.zoneId, 'high')
@@ -492,7 +495,10 @@ test('open data domain | draw sorted scores and ignore stale responses', () => {
     getSharedCanvas: () => ({ width: 600, height: 800, getContext: () => ctx }),
     getFriendCloudStorage: (o) => requests.push(o),
   }
-  vm.runInNewContext(read(pkg + '/adapters/wechat/rank/open.js'), { wx })
+  vm.runInNewContext(
+    read(pkg + '/adapters/wechat/rank/bind.js') + '\n' + read(pkg + '/adapters/wechat/rank/open.js'),
+    { wx },
+  )
   send({ type: 'tenon-rank', key: 'a' })
   send({ type: 'tenon-rank', key: 'b', title: 'Rank' })
   requests[1].success({

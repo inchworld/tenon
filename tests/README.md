@@ -11,6 +11,7 @@
 | G、H | [runtime.test.mjs](runtime.test.mjs) 覆盖逆序清理、资源引用、100 次弹窗、30 次退出、池、静音、隔离、迁移、损坏和未来存档。逐步让候选、备份、活动记录写入及清理失败。旧客户端允许读取已提交的旧版本，禁止覆盖新版本候选。 |
 | I | [hosts.test.mjs](hosts.test.mjs) 在明确注入的 Web 替身和两个真实适配器的伪宿主上测试。完整观看仅认 isEnded 为 true。旧抖音宿主没有可确认的 destroy 时，本次进程停止接受后续请求。微信分享只报 requested。 |
 | 平台和屏幕 | [release.test.mjs](release.test.mjs) 对双端驱动注入伪宿主，覆盖登录、上报、更新、广告互斥、录屏、启动参数、早期复访、榜单和云存档。用模拟 SQL 连接池检查用户隔离和并发版本冲突。屏幕用纯函数和模拟事件检查非对称安全区、旋转、短暂错误尺寸、胶囊及注销。 |
+| 通用能力 | [integration.test.mjs](integration.test.mjs) 覆盖广告重试和展示、分享解绑、事件映射、榜单串行与翻页、旧存档导入、音效预热、帧率和布局。CLI 在三端逐一编译运行预览驱动并恢复正式文件。 |
 | L | [session.mjs](session.mjs) 创建已有 Game 和 SettingsPage 的独立工程。npm test 使用 [实际会话差异](session-result.patch) 回放并执行 [行为检查](session-check.mjs)。另有游戏示例 [settings.ts](../examples/settings.ts)。 |
 
 单独复跑 L 用 `npm run session -- --replay`。重新做盲测用 `npm run session`，在输出的 anonymous 目录启动全新 AI 会话，仅给下面一段话。检查新增导出、同步、类型编译、重启、切场景、前后台和广告。这个工程没有预设可视场景，在 Creator 使用回放结果时把 Toggle 绑定到 muteToggle，勾选事件连到 onMuteToggleChanged。初始音乐 0.7、音效 0.35。
@@ -27,7 +28,7 @@ npm run creator
 npm run test:browser
 ```
 
-[creator.mjs](creator.mjs) 在系统临时目录用本机 empty-2d 模板、引擎的空场景与 Widget 构造两个场景和带 TenonView 的旧 Prefab。首次导入后提交入口元数据，升级包，三个目标从同一游戏提交各自克隆。每个工作区有自己的缓存、依赖、构建输出和 .tenon 记录。临时目录路径写入本机 .creator-test，便于查看和手工复测。Web 预览使用本地构建页面和共享浏览器。并发、串行复用检查比较进程 PID 与 localStorage。全程不连接日常浏览器。
+[creator.mjs](creator.mjs) 在系统临时目录用本机 empty-2d 模板、引擎的空场景与 Widget 构造两个场景和带 TenonView 的旧 Prefab。首次导入后提交入口元数据，升级包，三个目标从同一游戏提交各自克隆。另用独立检出构建 web-mobile 预览，验证正式 pack 拒绝预览记录，再校验预览 ZIP。每个工作区有自己的缓存、依赖、构建输出和 .tenon 记录。临时目录路径写入本机 .creator-test，便于查看和手工复测。Web 预览使用本地构建页面和共享浏览器。并发、串行复用检查比较进程 PID 与 localStorage。全程不连接日常浏览器。
 
 [Probe.ts](creator/Probe.ts) 首次启动自动从 First 切到 Second，输出 TENON_READY 与组件有效性。等 Second 出现后点 Sound ON、Reward、Next scene，再刷新。保持 Sound OFF，点开后两路恢复为 0.6 和 0.4。Web 无真实广告位，Reward 返回 unavailable。测试音源用程序生成的单频测试音。浏览器首次播放可能需要手势。
 
