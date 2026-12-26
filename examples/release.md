@@ -59,3 +59,9 @@ app.post('/save', async (req, res, next) => {
   }
 })
 ```
+
+### 页面和前后台
+
+同一个缓存 Prefab 连续 mount 时，先清理上一次绑定，再原位复用节点。切走时用 clear，退出场景时 dispose。使用 onGameVisibility 订阅 Creator 的 EVENT_HIDE 和 EVENT_SHOW，返回值用于注销。它只接收后续事件，适合需要与引擎同步的拖拽取消和视频恢复。需要初始状态和宿主通知时用 onForeground。
+
+榜单实例的 show('all') 和 show('friend') 可以共享上传队列。微信用户拒绝好友授权时 show 拒绝并返回消息为 denied 的错误。用 maxRankScore 限制上报值，游戏可以保留更高的本地纪录。

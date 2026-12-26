@@ -1,4 +1,5 @@
 import { submit, show, control } from './driver'
+export const maxRankScore = 2147483646
 export interface RankOptions {
   relation?: 'friend' | 'all' | 'default'
   suffix?: string
@@ -13,7 +14,7 @@ export function createFriendRank(key: string, title = '', options: RankOptions =
     best = -1
   let tail = Promise.resolve()
   function write(score: number, onlyBest: boolean) {
-    if (!Number.isInteger(score) || score < 0 || score >= 2147483647)
+    if (!Number.isInteger(score) || score < 0 || score > maxRankScore)
       return Promise.reject(new RangeError('Invalid rank score'))
     const job = tail.then(async () => {
       if (onlyBest && score <= best) return false
@@ -32,9 +33,10 @@ export function createFriendRank(key: string, title = '', options: RankOptions =
       await write(score, false)
     },
     submitBest: (score: number) => write(score, true),
-    show() {
+    /** Select the native list without resetting the score queue. */
+    show(relation = options.relation) {
       const ticket = ++revision
-      return show(key, title, options, () => revision === ticket)
+      return show(key, title, { ...options, relation }, () => revision === ticket)
     },
     page: (delta: 1 | -1) => control(key, delta),
     hide() {

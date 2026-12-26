@@ -322,7 +322,13 @@ test('page cache and cleanup, absolute margins, backdrop and input invalidation'
   }
   const use = runtime('web', { cc })
   const { createPages, requireNode } = use('pages')
-  const pages = createPages({ addChild() {} }),
+  let attachments = 0
+  const pages = createPages({
+      addChild(node) {
+        attachments++
+        node.parent = this
+      },
+    }),
     prefab = {}
   const first = pages.mount(
     prefab,
@@ -335,6 +341,7 @@ test('page cache and cleanup, absolute margins, backdrop and input invalidation'
     pages.mount(prefab, () => {}, true),
     first,
   )
+  assert.equal(attachments, 1)
   assert.throws(() => requireNode(first, 'missing'), /missing/)
   pages.dispose()
   assert.deepEqual([clean, destroyed], [1, 1])
@@ -365,4 +372,64 @@ test('page cache and cleanup, absolute margins, backdrop and input invalidation'
   assert.equal(changes, 1)
   fitBackdrop(node, node, design)
   assert.equal(node.position.y, 0)
+})
+
+test('Creator visibility observes engine events only and releases both listeners', () => {
+  const hooks = new Map(),
+    events = []
+  const cc = {
+    game: {
+      on: (key, fn) => hooks.set(key, fn),
+      off: (key, fn) => {
+        if (hooks.get(key) === fn) hooks.delete(key)
+      },
+    },
+    Game: { EVENT_SHOW: 'show', EVENT_HIDE: 'hide' },
+  }
+  const off = runtime('web', { cc })('lifecycle').onGameVisibility((flag) => events.push(flag))
+  hooks.get('hide')()
+  hooks.get('show')()
+  off()
+  off()
+  assert.deepEqual(events, [false, true])
+  assert.equal(hooks.size, 0)
+})
+test('switch native list without losing the best score, propagate authorization denial', async () => {
+  const calls = []
+  const tt = {
+    login: (o) => o.success(),
+    getImRankList: (o) => {
+      calls.push(o.relationType)
+      o.success()
+    },
+    setImRankData: (o) => {
+      calls.push(o.value)
+      o.success()
+    },
+  }
+  const api = runtime('douyin', { tt })('rank'),
+    board = api.createFriendRank('test')
+  await board.submitBest(api.maxRankScore)
+  await board.show('all')
+  await board.show()
+  assert.equal(await board.submitBest(1), false)
+  assert.deepEqual(calls, ['2147483646', 'all', 'friend'])
+  const wx = { authorize: (o) => o.fail({ errMsg: 'authorize:fail auth deny' }), getOpenDataContext() {} }
+  await assert.rejects(runtime('wechat', { wx })('rank').createFriendRank('x').show(), /denied/)
+})
+test('custom build archive checks private files and excludes maps', async (t) => {
+  const { archive } = await import('../tools/pack.mjs')
+  const { unzipSync } = await import('fflate')
+  const { temp } = await import('./helpers.mjs')
+  const fs = await import('node:fs')
+  const root = temp()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  assert.throws(() => archive(root), /Empty/)
+  fs.writeFileSync(root + '/game.js', 'game')
+  fs.writeFileSync(root + '/game.js.map', 'map')
+  const zip = archive(root)
+  assert.deepEqual(zip, archive(root))
+  assert.deepEqual(Object.keys(unzipSync(zip)), ['game.js'])
+  fs.writeFileSync(root + '/project.private.config.json', '{}')
+  assert.throws(() => archive(root), /Private/)
 })

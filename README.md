@@ -85,3 +85,9 @@ npm run tenon -- pack wechat
 ```
 
 build 包含 sync、Creator 构建和来源检查。选用微信好友榜或抖音启动来源时，使用此命令安装对应宿主脚本。pack 会复核提交、配置、输入和输出，再生成 `releases/<目标>-<游戏提交>-<内容摘要>.zip`，排除 .map，不上传或提审。仅检查用 `npm run tenon -- check wechat --out build/wechat`。详见仓库 [验收步骤](tests/README.md)。
+
+### 使用已有的 Creator 构建脚本
+
+保留游戏自己的模板和资源处理时，先按目标执行 sync 和 check。构建完成后可在 Node 24 中调用 `import { archive } from '@inchworld/tenon/tools/pack.mjs'`，将 `archive('build/web-mobile')` 返回的字节写入 ZIP。它排除源映射，拒绝私钥、私有配置和符号链接。自定义流程自行验证入口、目标和构建来源。需要完整审计时仍使用 build 和 pack。
+
+小游戏自定义构建按入口选择脚本。微信自绘排行榜从 `@inchworld/tenon/adapters/wechat/rank/bind.js` 复制开放数据域绑定器，抖音使用 launch 时把 `@inchworld/tenon/adapters/douyin/launch/early.js` 插在 game.js 最前面一次。详见 [平台配置](examples/release.md)。

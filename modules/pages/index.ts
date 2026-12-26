@@ -13,31 +13,31 @@ export function createPages(parent: Node) {
   let active: Node | undefined,
     cleanup: (() => void) | undefined,
     disposed = false
-  function clear() {
+  function clear(retain?: Node) {
     const node = active,
       release = cleanup
     active = cleanup = undefined
     try {
       release?.()
     } finally {
-      if (node?.isValid) {
+      if (node?.isValid && node !== retain) {
         node.removeFromParent()
         if (!Array.from(cache.values()).includes(node)) node.destroy()
       }
     }
   }
   return {
-    clear,
+    clear: () => clear(),
     mount(prefab: Prefab, bind: (node: Node, reused: boolean) => void | (() => void), keep = false) {
       if (disposed) throw Error('Pages disposed')
-      clear()
       const old = cache.get(prefab)
       const reused = !!old?.isValid
+      clear(reused ? old : undefined)
       const node = (active = reused ? old! : instantiate(prefab))
       if (keep) cache.set(prefab, node)
       else cache.delete(prefab)
       try {
-        parent.addChild(node)
+        if (node.parent !== parent) parent.addChild(node)
         cleanup = bind(node, reused) || undefined
         return node
       } catch (error) {

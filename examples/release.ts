@@ -9,7 +9,8 @@ import { onEntry } from '../modules/launch/index'
 import { hasSidebar, fromSidebar, openSidebar } from '../modules/sidebar/index'
 import { reportEvent } from '../modules/analytics/index'
 import { login } from '../modules/login/index'
-import { createFriendRank } from '../modules/rank/index'
+import { onGameVisibility } from '../modules/lifecycle/index'
+import { createFriendRank, maxRankScore } from '../modules/rank/index'
 import { recordGame } from '../modules/recording/index'
 import { createCloudSave, type CloudConfig } from '../modules/cloud/index'
 import { createInterstitial } from '../modules/interstitial/index'
@@ -110,7 +111,8 @@ export function initServices(unit: string, consent: boolean) {
   const board = createFriendRank(previewBuild ? 'test' : 'best', 'Best', { pageSize: 6, suffix: ' pts' })
   const off = shareMenu(() => ({ title: 'Play', query: 'source=menu' }), { timeline: true })
   return {
-    board, // await board.submitBest(n), await board.show(), board.page(1)
+    board, // await board.show('friend'), board.page(1), or board.show('all') on Douyin
+    submit: (best: number) => board.submitBest(Math.min(best, maxRankScore)),
     available: () => ads.isSupported('hint'),
     request: () => ads.showRewarded('hint', () => track.track('shown')),
     dispose() {
@@ -125,7 +127,14 @@ export function pacing() {
     stats = frameStats()
   let target = rate.resume()
   applyFrameRate(target)
+  const dispose = onGameVisibility((visible) => {
+    if (visible) {
+      stats.reset()
+      applyFrameRate((target = rate.resume()))
+    }
+  })
   return {
+    dispose,
     resume() {
       stats.reset()
       applyFrameRate((target = rate.resume()))
