@@ -125,11 +125,15 @@ test('A/B/E | independent npm Git installs, target switches, update, npm ci roll
     live=false
     global.location.hostname='localhost'
     async function run(){
-      for(const status of ['completed','cancelled','unavailable']){
+      for(const status of ['completed','cancelled','unavailable','noFill']){
         const driver=previewAd(status)
         assert(driver)
         const ads=createAds({hint:'test'},{driver})
-        assert.equal((await ads.showRewarded('hint')).status,status)
+        assert.equal(ads.isSupported('hint'),status!=='unavailable')
+        let shown=0
+        const result=await ads.showRewarded('hint',()=>shown++)
+        assert.equal(result.status,status==='noFill'?'unavailable':status)
+        assert.equal(shown,status==='completed'||status==='cancelled'?1:0)
         ads.dispose()
       }
     }

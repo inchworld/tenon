@@ -106,6 +106,7 @@ export function initServices(unit: string, consent: boolean) {
     events: { shown: 'video_shown' },
     common: { target: platform.target },
   })
+  // Use previewAd('noFill') to keep the entry visible and exercise the fallback on click.
   const driver = previewAd('cancelled')
   const ads = createAds({ hint: driver ? 'test' : unit }, { driver, showFirst: true })
   const board = createFriendRank(previewBuild ? 'test' : 'best', 'Best', { pageSize: 6, suffix: ' pts' })

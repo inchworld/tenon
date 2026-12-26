@@ -68,7 +68,7 @@ export type { RewardedResult } from './tenon/ads/index'
 
 ## 测试驱动
 
-仅需本地验证激励视频的游戏才导出 `previewAd`。运行 `npm run tenon -- sync web --preview`，在游戏里用 `createAds({ hint: 'test' }, { driver: previewAd('cancelled') })`，可选 completed、cancelled 或 unavailable。测试驱动仍走相同的广告互斥和关闭判断。示例见 [initServices](examples/release.ts)。
+仅需本地验证激励视频的游戏才导出 `previewAd`。运行 `npm run tenon -- sync web --preview`，在游戏里用 `createAds({ hint: 'test' }, { driver: previewAd('cancelled') })`，可选 completed、cancelled、unavailable（入口不可用）或 noFill（入口可用，点击后暂无广告）。测试驱动仍走相同的广告互斥和关闭判断。示例见 [initServices](examples/release.ts)。
 
 - `--preview` 放在 sync、check、build、pack 命令末尾。预览包名带 `-preview-`，正式检查会拒绝预览清单。恢复正式构建时省略该参数。
 - 用 `previewBuild` 隔离榜单和统计。仅当 `isPreview()` 为真时能拿到模拟驱动，限 Web 回环地址、微信 develop/trial、[抖音 development/preview](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/foundation/system/system-information/tt-get-env-info-sync)。无法识别时返回 undefined，createAds 会按正常配置调用宿主。纯测试场景应先检查驱动是否存在。

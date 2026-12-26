@@ -1,11 +1,12 @@
 import type { AdDriver, Video } from '../ads/index'
 import { isPreview } from '../environment/index'
-export type Outcome = 'completed' | 'cancelled' | 'unavailable'
+export type Outcome = 'completed' | 'cancelled' | 'unavailable' | 'noFill'
 export function previewAd(outcome: Outcome): AdDriver | undefined {
   if (!isPreview()) return
   return {
     supported: () => outcome !== 'unavailable',
     create() {
+      if (outcome === 'noFill') return undefined
       let close: Parameters<Video['onClose']>[0] | undefined
       return {
         async load() {},
