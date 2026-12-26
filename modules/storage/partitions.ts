@@ -1,0 +1,353 @@
+import type { Snapshot, Store } from './index'
+
+/** Each part is a JSON value. A migration may rename, merge or drop parts. */
+export interface PartitionSchema<T> {
+  version: number
+  valid(value: unknown, name: string): value is T
+  migrate?: Record<number, (parts: ReadonlyMap<string, unknown>) => ReadonlyMap<string, unknown>>
+}
+
+type Ref = [name: string, generation: number, checksum: number]
+type Head = { version: number; revision: number; refs: Ref[] }
+type Source = {
+  side: number
+  head: Head
+  pages: Map<string, string>
+  recovered: boolean
+  damaged: Set<string>
+}
+type Change = { raw: string | null } | { supply: () => unknown }
+
+const positive = (n: number) => Number.isSafeInteger(n) && n > 0
+const pageKey = (side: number, [name, generation]: Ref) =>
+  'p' + side + ':' + generation + ':' + encodeURIComponent(name)
+
+// Detect accidental damage, including valid JSON with a changed number.
+function checksum(text: string) {
+  let h = 2166136261
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619)
+  return h >>> 0
+}
+function pack(version: number, value: unknown) {
+  const body = JSON.stringify(value)
+  return JSON.stringify({ version, body, check: checksum(version + ':' + body) })
+}
+function unpack(raw: string | null, version: number) {
+  if (!raw) return
+  let row
+  try {
+    row = JSON.parse(raw)
+  } catch {
+    return
+  }
+  if (!positive(row?.version)) return
+  if (row.version > version) throw Error('future version ' + row.version)
+  if (typeof row.body !== 'string' || row.check !== checksum(row.version + ':' + row.body)) return
+  return { version: Number(row.version), data: JSON.parse(row.body) }
+}
+function manifest(raw: string | null, version: number): Head | undefined {
+  const row = unpack(raw, version)
+  if (!row || !positive(row.data?.revision) || !Array.isArray(row.data.refs)) return
+  const { revision, refs } = row.data
+  const names = new Set<string>()
+  for (const ref of refs) {
+    if (!Array.isArray(ref) || ref.length !== 3) return
+    const [name, generation, hash] = ref
+    if (
+      typeof name !== 'string' ||
+      !name ||
+      names.has(name) ||
+      !positive(generation) ||
+      generation > revision ||
+      hash >>> 0 !== hash
+    )
+      return
+    names.add(name)
+  }
+  return { version: row.version, revision, refs }
+}
+
+/** Single writer. Each head owns a separate bank of immutable pages. Only a verified
+ * manifest publishes a batch. The journal tracks both abandoned and retired keys. */
+export function openPartitions<T>(
+  prefix: string,
+  store: Store,
+  schema: PartitionSchema<T>,
+  nextFrame: () => Promise<void>,
+) {
+  const { version } = schema
+  if (!positive(version)) throw Error('Invalid version')
+  const get = (key: string) => store.get(prefix + key)
+  function write(key: string, raw: string) {
+    store.set(prefix + key, raw)
+    if (get(key) !== raw) throw Error(prefix + key + ': write verification failed')
+  }
+  const inspect = () => [get('0'), get('1'), get('pending')]
+  const same = (a: (string | null)[], b: (string | null)[]) => a.every((v, i) => v === b[i])
+  const changes = new Map<string, Change>()
+  let cached: ReturnType<typeof load> | undefined
+  let running: symbol | undefined
+  let conflicted = false
+
+  function encode(name: string, value: unknown) {
+    const raw = JSON.stringify(value)
+    if (raw === undefined || !schema.valid(JSON.parse(raw), name))
+      throw Error(prefix + name + ': invalid value')
+    return raw
+  }
+
+  function load(records: (string | null)[], decoded?: Map<string, T>) {
+    const heads = records.slice(0, 2).map((raw) => manifest(raw, version))
+    const log = unpack(records[2], version)?.data
+    const garbage =
+      Array.isArray(log) && log.every((k) => typeof k === 'string' && /^p[01]:[1-9][0-9]*:/.test(k))
+        ? (log as string[])
+        : undefined
+    const order = (heads[1]?.revision ?? 0) > (heads[0]?.revision ?? 0) ? [1, 0] : [0, 1]
+    let source: Source | undefined
+    for (const side of order) {
+      const head = heads[side]
+      if (!head) continue
+      decoded?.clear()
+      const pages = new Map<string, string>()
+      const damaged = new Set<string>()
+      const other = 1 - side
+      for (const ref of head.refs) {
+        let raw = get(pageKey(side, ref))
+        if (raw === null || checksum(raw) !== ref[2]) {
+          // A mirror can only substitute for the very same immutable generation.
+          const mirror = heads[other]?.refs.find((r) => r[0] === ref[0])
+          if (!mirror || mirror[1] !== ref[1] || mirror[2] !== ref[2]) break
+          raw = get(pageKey(other, mirror))
+          if (raw === null || checksum(raw) !== ref[2]) break
+          damaged.add(ref[0])
+        }
+        if (head.version === version) {
+          const value = JSON.parse(raw)
+          if (!schema.valid(value, ref[0])) break
+          decoded?.set(ref[0], value)
+        }
+        pages.set(ref[0], raw)
+      }
+      if (pages.size !== head.refs.length) continue
+      const recovered = damaged.size > 0 || side !== order[0] || !heads[other]
+      source = { head, side, pages, recovered, damaged }
+      break
+    }
+    if (!source && (records[0] !== null || records[1] !== null)) throw Error(prefix + 'corrupt save')
+    if (!source && records[2] !== null && !garbage) throw Error(prefix + 'corrupt journal')
+    const pages = new Map(source?.pages)
+    const migrating = !!source && source.head.version !== version
+    if (source && migrating) {
+      let data: ReadonlyMap<string, unknown> = decode(pages)
+      for (let v = source.head.version; v < version; v++) {
+        const step = schema.migrate?.[v]
+        if (!step) throw Error(prefix + 'missing migration from ' + v)
+        data = step(data)
+      }
+      pages.clear()
+      data.forEach((value, name) => {
+        if (typeof name !== 'string' || !name) throw Error('Missing part name')
+        pages.set(name, encode(name, value))
+        decoded?.set(name, JSON.parse(pages.get(name)!))
+      })
+    }
+    return { records, heads, source, pages, migrating, garbage }
+  }
+  function decode(pages: Map<string, string>) {
+    const result = new Map<string, T>()
+    pages.forEach((raw, name) => result.set(name, JSON.parse(raw)))
+    return result
+  }
+  function current(decoded?: Map<string, T>) {
+    const records = inspect()
+    if (conflicted) throw Error(prefix + 'save changed, reopen before retry')
+    if (cached && !same(cached.records, records)) {
+      if (changes.size) throw Error(prefix + 'save changed, reopen before retry')
+      cached = undefined
+    }
+    if (decoded) cached = undefined
+    if (!cached) cached = load(records, decoded)
+    return cached
+  }
+  function stage(name: string, change: Change) {
+    if (typeof name !== 'string' || !name) throw Error('Missing part name')
+    if (!changes.size) current()
+    changes.set(name, change)
+  }
+  function collect(heads: (Head | undefined)[], keys: string[]) {
+    const live = new Set<string>()
+    heads.forEach((head, i) => head?.refs.forEach((ref) => live.add(pageKey(i, ref))))
+    for (const key of keys) if (!live.has(key)) store.remove(prefix + key)
+    store.remove(prefix + 'pending')
+  }
+  function* commit(token: symbol) {
+    const state = current()
+    const { source, heads, records } = state
+    const expected = records.slice()
+    function check() {
+      if (token !== running) throw Error(prefix + 'save changed during write')
+      if (schema.version !== version || !same(expected, inspect())) {
+        conflicted = true
+        throw Error(prefix + 'save changed during write')
+      }
+    }
+    check()
+    if (records[2] !== null) {
+      if (!state.garbage) throw Error(prefix + 'corrupt journal')
+      collect(heads, state.garbage)
+      expected[2] = records[2] = null
+    }
+    if (!changes.size && !state.migrating && !source?.recovered) return false
+    if (source?.damaged.size) {
+      // Restore the exact damaged bytes before retiring their only intact mirror.
+      for (const ref of source.head.refs)
+        if (source.damaged.has(ref[0])) write(pageKey(source.side, ref), source.pages.get(ref[0])!)
+    }
+    const batch = new Map(changes)
+    const pages = new Map(state.pages)
+    const finish = () =>
+      batch.forEach((change, name) => {
+        if (changes.get(name) === change) changes.delete(name)
+      })
+
+    // Lazy suppliers allow bulk saves to spread serialization over multiple frames.
+    let work = 0
+    for (const [name, change] of Array.from(batch)) {
+      const raw = 'raw' in change ? change.raw : encode(name, change.supply())
+      if (raw === null) pages.delete(name)
+      else pages.set(name, raw)
+      work += raw?.length ?? 0
+      if (work >= 131072) {
+        yield
+        check()
+        work = 0
+      }
+    }
+    const revision = Math.max(heads[0]?.revision ?? 0, heads[1]?.revision ?? 0) + 1
+    if (!positive(revision)) throw Error('Invalid revision')
+    const target = source ? 1 - source.side : 0
+    const prior = new Map(source?.head.refs.map((ref) => [ref[0], ref]))
+    const retired = new Set(heads[target]?.refs.map((ref) => pageKey(target, ref)))
+    const refs: Ref[] = []
+    const writes = new Map<string, string>()
+    let changed = !source || source.recovered || state.migrating || prior.size !== pages.size
+    for (const [name, raw] of Array.from(pages)) {
+      const old = prior.get(name)
+      const reuse = old && source?.pages.get(name) === raw
+      if (!reuse) changed = true
+      const ref: Ref = reuse ? old : [name, revision, checksum(raw)]
+      // A previous edit needs copying once before both banks have their own copy.
+      // Never fetch every unchanged page on a warm save.
+      const key = pageKey(target, ref)
+      if (!retired.delete(key)) writes.set(key, raw)
+      if (!source) writes.set(pageKey(1, ref), raw)
+      refs.push(ref)
+      if (!reuse) work += raw.length
+      if (work >= 131072) {
+        yield
+        check()
+        work = 0
+      }
+    }
+    check()
+    if (!changed) {
+      finish()
+      return false
+    }
+    const head = { version, revision, refs }
+    const rawHead = pack(version, { revision, refs })
+    const keys = [...Array.from(writes.keys()), ...Array.from(retired)]
+    const journal = pack(version, keys)
+    cached = undefined
+    write('pending', journal)
+    expected[2] = journal
+    yield
+    check()
+    work = 0
+    for (const [key, raw] of Array.from(writes)) {
+      if (work >= 131072) {
+        yield
+        check()
+        work = 0
+      }
+      write(key, raw)
+      work += raw.length
+    }
+    check()
+    // No suspension between publication and cleanup. The previous head stays intact.
+    write(String(target), rawHead)
+    expected[target] = rawHead
+    heads[target] = head
+    // The batch is now committed. Failed housekeeping is retryable and must
+    // not tell a game to apply an already committed purchase a second time.
+    finish()
+    try {
+      if (!source) {
+        write('1', rawHead)
+        expected[1] = rawHead
+        heads[1] = head
+      }
+      collect(heads, keys)
+    } catch {
+      return true
+    }
+    expected[2] = null
+    cached = {
+      records: expected,
+      heads,
+      source: { head, side: target, pages, recovered: false, damaged: new Set() },
+      pages,
+      migrating: false,
+      garbage: [],
+    }
+    return true
+  }
+  return {
+    read(): Snapshot<ReadonlyMap<string, T>> {
+      const value = new Map<string, T>()
+      const state = running ? load(inspect(), value) : current(value)
+      if (!state.source) return { found: false }
+      return { found: true, value, recovered: state.source.recovered, interrupted: state.records[2] !== null }
+    },
+    set(name: string, value: T) {
+      stage(name, { raw: encode(name, value) })
+    },
+    /** Evaluated during a flush. Supply an immutable snapshot for a consistent batch. */
+    defer(name: string, supply: () => T) {
+      stage(name, { supply })
+    },
+    remove(name: string) {
+      stage(name, { raw: null })
+    },
+    get dirty() {
+      return changes.size > 0 || !!cached?.migrating
+    },
+    flush() {
+      const token = (running = Symbol())
+      try {
+        const steps = commit(token)
+        let step = steps.next()
+        while (!step.done) step = steps.next()
+        return step.value
+      } finally {
+        running = undefined
+      }
+    },
+    async flushAsync(pause: () => Promise<void> = nextFrame) {
+      if (running) throw Error(prefix + 'save in progress')
+      const token = (running = Symbol())
+      try {
+        const steps = commit(token)
+        let step = steps.next()
+        while (!step.done) {
+          await pause()
+          step = steps.next()
+        }
+        return step.value
+      } finally {
+        if (running === token) running = undefined
+      }
+    },
+  }
+}

@@ -148,6 +148,57 @@ test('rank serializes writes, retries failed best and logs in before native UI',
   tt.getSystemInfoSync = () => ({ SDKVersion: '3.4.9' })
   await assert.rejects(board.submitBest(5), /3.5/)
 })
+test('release example | new records serialize and ignore lower or repeated scores', async () => {
+  const writes = []
+  const first = deferred()
+  const wx = {
+    getOpenDataContext: () => ({ postMessage() {} }),
+    setUserCloudStorage({ KVDataList, success }) {
+      writes.push(JSON.parse(KVDataList[0].value).wxgame.score)
+      if (writes.length === 1) first.promise.then(success)
+      else success()
+    },
+  }
+  const { onNewRecord } = runtime('wechat', { wx })('examples/release')
+  const pending = Promise.all([onNewRecord(100, false), onNewRecord(200, false)])
+  await new Promise((resolve) => setImmediate(resolve))
+  const beforeFirstCompleted = writes.slice()
+  first.resolve()
+  await pending
+  assert.deepEqual(beforeFirstCompleted, [100])
+  await onNewRecord(200, false)
+  await onNewRecord(150, false)
+  assert.deepEqual(writes, [100, 200])
+})
+test('release example | player boards isolate scores and reuse the selected season for display', async () => {
+  const writes = [],
+    shown = []
+  const wx = {
+    getOpenDataContext: () => ({ postMessage: ({ key }) => shown.push(key) }),
+    setUserCloudStorage({ KVDataList: [item], success, fail }) {
+      writes.push([item.key, JSON.parse(item.value).wxgame.score])
+      if (writes.length === 1) fail(Error('offline'))
+      else success()
+    },
+  }
+  const use = runtime('wechat', { wx })
+  const { createFriendRank, maxRankScore } = use('rank')
+  const { onNewRecord, showFriends } = use('examples/release')
+  const player = createFriendRank('spring')
+  await assert.rejects(onNewRecord(90, false, player), /offline/)
+  await onNewRecord(90, false, player)
+  await showFriends(player)
+  await onNewRecord(80, false, player)
+  await onNewRecord(10, false, createFriendRank('spring'))
+  await onNewRecord(maxRankScore + 1, false, createFriendRank('summer'))
+  assert.deepEqual(shown, ['spring'])
+  assert.deepEqual(writes, [
+    ['spring', 90],
+    ['spring', 90],
+    ['spring', 10],
+    ['summer', maxRankScore],
+  ])
+})
 test('WeChat hide cancels authorization, paging stays inside domain, late results are ignored', async () => {
   let auth, receive, request, identity
   const frames = []

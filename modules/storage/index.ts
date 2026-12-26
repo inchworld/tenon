@@ -1,4 +1,17 @@
-import { driver } from './driver'
+import { driver, frame } from './driver'
+import { openPartitions, type PartitionSchema } from './partitions'
+export type { PartitionSchema } from './partitions'
+
+// A hidden page may stop receiving frames. Keep a timer fallback for that case.
+function nextFrame() {
+  return new Promise<void>((resume) => {
+    const timer = setTimeout(resume, frame ? 100 : 16)
+    frame?.(() => {
+      clearTimeout(timer)
+      resume()
+    })
+  })
+}
 
 export const rawStore: Store = driver
 export interface Store {
@@ -45,13 +58,35 @@ export function createStorage(gameId: string, store: Store = driver) {
     const backup = key + ':backup',
       pending = key + ':candidate'
     const decode = (raw: string | null) => parse(raw, schema.version, key)
-    function current() {
+    // Cache validated bytes, never a mutable value returned to the game. Recheck all
+    // three keys so another slot, a failed write or a restored save invalidates the fast path.
+    let verifiedActive: string | null = null
+    let checkedBackup: string | null = null
+    let cacheVersion = schema.version
+    let queued: { snapshot: () => T } | undefined
+    let inFlight: symbol | undefined
+    function inspect() {
+      if (cacheVersion !== schema.version) {
+        verifiedActive = checkedBackup = null
+        cacheVersion = schema.version
+      }
       const active = store.get(key),
         previous = store.get(backup),
         draft = store.get(pending)
-      const rows = [decode(active), decode(previous)]
-
-      for (const [i, row] of rows.entries()) {
+      const legacy =
+        active === null && previous === null && draft === null && schema.legacy
+          ? store.get(schema.legacy.key)
+          : null
+      return { active, previous, draft, legacy }
+    }
+    type Records = ReturnType<typeof inspect>
+    function current({ active, previous, draft }: Records) {
+      const primary = decode(active)
+      // Even a healthy active record must not hide a future-version backup.
+      const fallback = previous === checkedBackup ? undefined : decode(previous)
+      checkedBackup = previous
+      for (let i = 0; i < 2; i++) {
+        const row = i ? (fallback === undefined ? decode(previous) : fallback) : primary
         if (!row) continue
         let value = row.value
         for (let v = row.version; v < schema.version; v++) {
@@ -79,35 +114,101 @@ export function createStorage(gameId: string, store: Store = driver) {
       store.set(k, raw)
       if (store.get(k) !== raw) throw Error(k + ': write verification failed')
     }
-    function commit(value: T, old: ReturnType<typeof current>) {
-      decode(store.get(pending))
-      const raw = JSON.stringify({ version: schema.version, value })
+    type Previous = { raw: string; recovered: boolean } | null
+    const encode = (value: T) => JSON.stringify({ version: schema.version, value })
+    function validate(raw: string) {
       const row = decode(raw)
       if (!row || !schema.valid(row.value)) throw Error(key + ': invalid value')
-      if (old?.raw === raw && !old.recovered && !old.interrupted) return
+    }
+    // Both paths run exactly the same journal. Yield only at verified boundaries.
+    function* commit(raw: string, state: Records, old: Previous) {
+      decode(state.draft)
+      if (old?.raw === raw && !old.recovered && state.draft === null) return
+      validate(raw)
+      yield
       verified(pending, raw)
-      if (old && !old.recovered) verified(backup, old.raw)
+      state.draft = raw
+      // A pristine slot has no committed fallback. Never suspend it with only a candidate.
+      if (old) yield
+      if (old && !old.recovered) {
+        verified(backup, old.raw)
+        state.previous = checkedBackup = old.raw
+        yield
+      }
       verified(key, raw)
       store.remove(pending)
+      verifiedActive = raw
+    }
+    function commitNow(value: T, state: Records, old: Previous) {
+      const steps = commit(encode(value), state, old)
+      while (!steps.next().done) {
+        // Synchronous writes and read-time migrations never give up the thread.
+      }
+      inFlight = undefined
     }
     // Resolve without committing. A write before the first read must not mask a broken migration.
-    function resolve() {
-      const old = current()
+    function resolve(state: Records) {
+      const old = current(state)
       if (old) return { old, value: old.value }
       const legacy = schema.legacy
       if (!legacy) return
-      const raw = store.get(legacy.key)
+      const raw = state.legacy
       if (raw === null) return
       const value = legacy.decode(raw)
       if (!schema.valid(value)) throw Error(key + ': invalid legacy save')
       return { old, value }
     }
+    function prior(state: Records): Previous {
+      return state.active !== null && state.active === verifiedActive && state.previous === checkedBackup
+        ? { raw: state.active, recovered: false }
+        : (resolve(state)?.old ?? null)
+    }
+    /** Validate any previous format before replacing it, even without a prior read. */
+    function write(value: T) {
+      const state = inspect()
+      commitNow(value, state, prior(state))
+      queued = undefined
+    }
+    async function saveAsync(snapshot: () => T, pause: () => Promise<void> = nextFrame) {
+      if (inFlight) throw Error(key + ': save in progress')
+      const token = (inFlight = Symbol())
+      const job = queued
+      const version = schema.version
+      try {
+        const state = inspect()
+        const raw = encode(snapshot())
+        function checkpoint() {
+          const now = inspect()
+          if (
+            token !== inFlight ||
+            version !== schema.version ||
+            now.active !== state.active ||
+            now.previous !== state.previous ||
+            now.draft !== state.draft ||
+            now.legacy !== state.legacy
+          )
+            throw Error(key + ': save changed during asynchronous write')
+        }
+        await pause()
+        checkpoint()
+        const steps = commit(raw, state, prior(state))
+        while (!steps.next().done) {
+          await pause()
+          checkpoint()
+        }
+        if (job === queued) queued = undefined
+      } finally {
+        if (token === inFlight) inFlight = undefined
+      }
+    }
     return {
       read(): Snapshot<T> {
-        const saved = resolve()
+        const state = inspect()
+        const saved = resolve(state)
         if (!saved) return { found: false }
         const { old, value } = saved
-        if (old?.version !== schema.version) commit(value, old)
+        if (old?.version !== schema.version) commitNow(value, state, old)
+        else if (!old.recovered) verifiedActive = old.raw
         return {
           found: true,
           value,
@@ -115,11 +216,35 @@ export function createStorage(gameId: string, store: Store = driver) {
           interrupted: old?.interrupted ?? false,
         }
       },
-      /** Validate any previous format before replacing it, even without a prior read. */
-      write(value: T) {
-        commit(value, resolve()?.old ?? null)
+      write,
+      /** Snapshot at invocation. A synchronous save takes precedence over a suspended write. */
+      writeAsync(value: T, pause?: () => Promise<void>) {
+        return saveAsync(() => value, pause)
+      },
+      /** Last supplier wins. read() stays committed until flush() or flushAsync() commits. */
+      defer(snapshot: () => T) {
+        queued = { snapshot }
+      },
+      get dirty() {
+        return queued !== undefined
+      },
+      /** A failed flush keeps the pending supplier for retry. */
+      flush() {
+        if (!queued) return false
+        const { snapshot } = queued
+        write(snapshot())
+        return true
+      },
+      async flushAsync(pause?: () => Promise<void>) {
+        if (!queued) return false
+        await saveAsync(queued.snapshot, pause)
+        return true
       },
     }
   }
-  return { slot }
+  function partitioned<T>(name: string, schema: PartitionSchema<T>) {
+    const prefix = 'tenon:' + encodeURIComponent(gameId) + ':' + encodeURIComponent(name) + ':parts:'
+    return openPartitions(prefix, store, schema, nextFrame)
+  }
+  return { slot, partitioned }
 }

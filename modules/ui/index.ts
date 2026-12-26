@@ -56,10 +56,12 @@ export function createUI() {
     entry.resolve(false)
     const index = queue.indexOf(entry)
     if (index >= 0) queue.splice(index, 1)
+    // Cleanup can open or close popups and start a different queue head.
+    const next = index === 0 ? queue[0] : undefined
     try {
       entry.cleanup?.()
     } finally {
-      if (!disposed && index === 0 && queue.length) void start(queue[0])
+      if (!disposed && next && queue[0] === next) void start(next)
     }
   }
   return {

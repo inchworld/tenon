@@ -11,21 +11,32 @@ export const realClock: Clock = {
 
 // Creator 3.8.8 compiles iterable spread to Array.concat, which does not expand a Set.
 export function createEvents<Events extends object>() {
-  const listeners = new Map<keyof Events, Set<(payload: any) => void>>()
+  type Listener = { fn?: (payload: any) => void }
+  type Channel = { live: Set<Listener>; snapshot?: Listener[] }
+  const listeners = new Map<keyof Events, Channel>()
   return {
     on<K extends keyof Events>(event: K, fn: (payload: Events[K]) => void): Release {
-      let set = listeners.get(event)
-      if (!set) listeners.set(event, (set = new Set()))
-      const listener = (value: Events[K]) => fn(value)
-      set.add(listener)
+      let channel = listeners.get(event)
+      if (!channel) listeners.set(event, (channel = { live: new Set() }))
+      const listener: Listener = { fn }
+      channel.live.add(listener)
+      channel.snapshot = undefined
       return () => {
-        set.delete(listener)
-        if (!set.size) listeners.delete(event)
+        if (!channel.live.delete(listener)) return
+        listener.fn = undefined
+        channel.snapshot = undefined
+        if (!channel.live.size) listeners.delete(event)
       }
     },
     emit<K extends keyof Events>(event: K, value: Events[K]) {
-      const set = listeners.get(event)
-      if (set) for (const fn of Array.from(set)) if (set.has(fn)) fn(value)
+      const channel = listeners.get(event)
+      if (!channel) return
+      // Nested emits see new subscriptions. The current pass only observes removals.
+      const list = (channel.snapshot ??= Array.from(channel.live))
+      for (let i = 0; i < list.length; i++) {
+        const fn = list[i].fn
+        if (fn) fn(value)
+      }
     },
   }
 }

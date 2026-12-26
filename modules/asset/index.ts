@@ -70,7 +70,7 @@ export async function preload<T>(
   if (!Number.isInteger(concurrency) || concurrency < 1) throw RangeError('Invalid concurrency')
   const failed: T[] = []
   let next = 0
-  const running = new Set<Promise<void>>()
+  let running = 0
   async function start(item: T) {
     try {
       await load(item)
@@ -78,12 +78,24 @@ export async function preload<T>(
       failed.push(item)
     }
   }
-  while (next < items.length || running.size) {
-    while (next < items.length && running.size < (constrained() ? 1 : concurrency)) {
-      const task = start(items[next++]).finally(() => running.delete(task))
-      running.add(task)
+  // Each load gets one completion callback, even when a sibling stalls.
+  return new Promise<T[]>((resolve, reject) => {
+    function fill() {
+      try {
+        while (next < items.length && running < (constrained() ? 1 : concurrency)) {
+          running++
+          void start(items[next++]).then(done)
+        }
+        if (!running) resolve(failed)
+      } catch (error) {
+        next = items.length
+        reject(error)
+      }
     }
-    await Promise.race(running)
-  }
-  return failed
+    function done() {
+      running--
+      fill()
+    }
+    fill()
+  })
 }

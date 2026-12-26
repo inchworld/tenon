@@ -7,36 +7,54 @@ export function requireNode<T extends Component>(root: Node, path: string, type?
   if (!result) throw Error(root.name + '/' + path + ': missing ' + (type?.name ?? 'node'))
   return result
 }
-/** Own only the active prefab and explicitly cached pages. */
-export function createPages(parent: Node) {
+/** Limit retained prefabs (including the current one) in least-recently-used order. */
+export function createPages(parent: Node, capacity = Infinity) {
+  if (capacity !== Infinity && (!Number.isSafeInteger(capacity) || capacity < 0))
+    throw RangeError('Invalid page capacity')
   const cache = new Map<Prefab, Node>()
   let active: Node | undefined,
+    activePrefab: Prefab | undefined,
     cleanup: (() => void) | undefined,
     disposed = false
+  function evict(prefab: Prefab) {
+    const node = cache.get(prefab)
+    if (!node) return
+    cache.delete(prefab)
+    if (node !== active && node.isValid) node.destroy()
+  }
+  function clearCache() {
+    for (const prefab of cache.keys()) evict(prefab)
+  }
   function clear(retain?: Node) {
     const node = active,
+      prefab = activePrefab,
       release = cleanup
     active = cleanup = undefined
+    activePrefab = undefined
     try {
       release?.()
     } finally {
       if (node?.isValid && node !== retain) {
         node.removeFromParent()
-        if (!Array.from(cache.values()).includes(node)) node.destroy()
+        if (!prefab || cache.get(prefab) !== node) node.destroy()
       }
     }
   }
   return {
     clear: () => clear(),
+    evict,
+    clearCache,
     mount(prefab: Prefab, bind: (node: Node, reused: boolean) => void | (() => void), keep = false) {
       if (disposed) throw Error('Pages disposed')
       const old = cache.get(prefab)
       const reused = !!old?.isValid
       clear(reused ? old : undefined)
       const node = (active = reused ? old! : instantiate(prefab))
-      if (keep) cache.set(prefab, node)
-      else cache.delete(prefab)
+      activePrefab = prefab
+      cache.delete(prefab)
+      if (keep && capacity) cache.set(prefab, node)
       try {
+        if (cache.size > capacity) evict(cache.keys().next().value!)
         if (node.parent !== parent) parent.addChild(node)
         cleanup = bind(node, reused) || undefined
         return node
@@ -51,8 +69,7 @@ export function createPages(parent: Node) {
       try {
         clear()
       } finally {
-        for (const node of cache.values()) if (node.isValid) node.destroy()
-        cache.clear()
+        clearCache()
       }
     },
   }
