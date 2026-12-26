@@ -217,6 +217,33 @@ test('legacy import only on pristine slots, no repeated commits, corrupt data pr
   store.set('tenon:x:a', '?')
   assert.throws(() => score.read(), /corrupt/)
 })
+test('storage | direct writes validate the old format before touching any key', () => {
+  const db = memory()
+  const key = 'tenon:app:score'
+  const storage = runtime()('storage').createStorage('app', db)
+  const schema = {
+    version: 2,
+    valid: (value) => Number.isSafeInteger(value?.best) && value.best >= 0,
+    migrate: { 1: (value) => ({ best: value }) },
+    legacy: { key: 'old', decode: (raw) => ({ best: JSON.parse(raw) }) },
+  }
+  const slot = storage.slot('score', schema)
+  const unchanged = (pattern, target = slot) => {
+    const before = [...db.map]
+    assert.throws(() => target.write({ best: 9 }), pattern)
+    assert.deepEqual([...db.map], before)
+  }
+  db.set('old', 'false')
+  unchanged(/legacy/)
+  db.set(key, '{"version":1,"value":-1}')
+  unchanged(/migration/)
+  db.set(key, '{"version":1,"value":7}')
+  unchanged(/missing migration/, storage.slot('score', { ...schema, migrate: {} }))
+  slot.write({ best: 9 })
+  assert.deepEqual(slot.read().value, { best: 9 })
+  assert.equal(db.get(key + ':backup'), '{"version":1,"value":7}')
+  assert.equal(db.get('old'), 'false')
+})
 test('warmup adapts concurrency, ducking preserves settings, haptics throttle', async () => {
   const first = deferred(),
     second = deferred(),

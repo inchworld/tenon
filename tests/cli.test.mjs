@@ -1,6 +1,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { temp, snapshots, game, entry, npm } from './helpers.mjs'
@@ -38,16 +39,35 @@ function compile(dir) {
     { cwd: dir, encoding: 'utf8' },
   )
 }
+test('UUID | existing paths retain their published Creator identities', () => {
+  const { base, ids } = json(pkg + '/tests/uuids.json')
+  for (const [file, id] of Object.entries(ids))
+    assert.equal(json(pkg + '/' + file).uuid, id, file + ': restore UUID from ' + base)
+})
 test('A/B/E | independent npm Git installs, target switches, update, npm ci rollback', () => {
   game(a, url + 'v1.0.0', entry())
   game(b, url + second, entry(['core']))
   npm(a, 'install', '-D', '@cocos/creator-types@3.8.8')
-  for (const file of ['README.md', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'examples/start.ts'])
+  for (const file of [
+    'README.md',
+    'AGENTS.md',
+    'CLAUDE.md',
+    'LICENSE',
+    'examples/start.ts',
+    'tests/README.md',
+  ])
     assert(fs.existsSync(source + '/' + file))
   assert.match(read(a + '/AGENTS.md'), /tenon-api/)
+  assert.match(read(a + '/AGENTS.md'), /typecheck/)
+  for (const doc of ['README.md', 'tests/README.md', 'examples/release.md']) {
+    const file = path.join(source, doc)
+    for (const [, link] of read(file).matchAll(/\]\((?!https?:|#)([^)#]+)/g))
+      assert(fs.existsSync(path.join(path.dirname(file), link)), doc + ': missing installed link ' + link)
+  }
   write(a + '/assets/Probe.ts', read(pkg + '/tests/creator/Probe.ts'))
   write(a + '/assets/units.ts', 'export const units: Record<string,string> = {}')
-  for (const file of ['start', 'reward', 'settings', 'release'])
+  const examples = ['start', 'reward', 'settings', 'release', 'migrate', 'leaderboard']
+  for (const file of examples)
     write(
       a + '/assets/' + file + '.ts',
       read(source + '/examples/' + file + '.ts').replaceAll(/\.\.\/modules\/\w+\/index/g, './tenon-api'),
@@ -159,6 +179,51 @@ test('A/B/E | independent npm Git installs, target switches, update, npm ci roll
   behavior()
   fails(() => bin(a, 'check', 'web', '--out', 'build/web'), /unverified/)
   fails(() => bin(a, 'pack', 'web'), /unverified/)
+  // Later tests reduce the entry to a subset. Remove the all-modules consumers first.
+  for (const file of ['Probe', 'units', ...examples]) fs.unlinkSync(a + '/assets/' + file + '.ts')
+})
+test('game | check public imports before writing, allow channel data and reject host access', () => {
+  const script = a + '/assets/pages/Menu.ts'
+  write(api, "export { createAds as ads, type RewardedAds } from './tenon/ads/index'\n")
+  write(
+    script,
+    `import { ads as create, type RewardedAds as Ads } from '../tenon-api'
+export { ads as make } from '../tenon-api'
+export const channel = 'wx', labels = { wx: '微信', tt: '抖音' }
+export type Channel = 'wx' | 'tt'
+export const selected = channel === 'wx' ? 'tt' : 'wx'
+`,
+  )
+  sync(a)
+  check(a)
+  const before = inventory(out)
+  write(api, entry(['core']))
+  fails(() => sync(a), /Menu.ts:1:10.*"ads".*tenon-api.ts/)
+  assert.deepEqual(inventory(out), before)
+  write(api, entry(['ads']))
+  write(script, "import { createAds } from '../tenon-api'")
+  sync(a)
+  for (const line of [
+    "import { createAudio as audio } from '../tenon-api'",
+    "export type { Volumes as Settings } from '../tenon-api.ts'",
+    "import foo from '../tenon-api'",
+  ]) {
+    write(script, line)
+    fails(() => check(a), /Menu.ts:1:.*tenon-api.ts/)
+  }
+  for (const line of [
+    'wx.onShow(fn)',
+    "globalThis['tt']?.login()",
+    "window[('wx')]",
+    'const {wx: host} = globalThis',
+    "Reflect.get(globalThis, 'tt')",
+    'globalThis[`wx`]',
+  ]) {
+    write(script, line)
+    fails(() => check(a), /Host/)
+  }
+  fs.unlinkSync(script)
+  fs.rmdirSync(a + '/assets/pages')
 })
 test('C | shared dependency removal, no-op and empty entry', () => {
   write(api, entry(['viewport']))

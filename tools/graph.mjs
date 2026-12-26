@@ -14,6 +14,23 @@ function parse(path) {
   if (d) at(ts.getTokenAtPosition(file, d.start), ts.flattenDiagnosticMessageText(d.messageText, ' '))
   return file
 }
+// Channel labels and object keys are data. Keep host references (including
+// globalThis['wx'], computed keys and destructuring) inside their adapter.
+function hostReference(node) {
+  const parent = node.parent
+  if (ts.isIdentifier(node)) return !(ts.isPropertyAssignment(parent) && parent.name === node)
+  let expr = node
+  while (ts.isOuterExpression(expr.parent)) expr = expr.parent
+  const use = expr.parent
+  return (
+    (ts.isElementAccessExpression(use) && use.argumentExpression === expr) ||
+    ts.isComputedPropertyName(use) ||
+    ts.isBindingElement(use) ||
+    (ts.isCallExpression(use) &&
+      ts.isPropertyAccessExpression(use.expression) &&
+      use.expression.expression.getText() === 'Reflect')
+  )
+}
 function inspect(file, kind, target, reference) {
   const game = kind === 'game'
   function visit(node) {
@@ -32,10 +49,11 @@ function inspect(file, kind, target, reference) {
       if (!arg || !ts.isStringLiteral(arg)) at(node, 'Cannot verify dynamic path')
       reference(arg.text, arg)
     }
-    if (ts.isIdentifier(node) || ts.isStringLiteral(node)) {
+    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
       const key = node.text
       if (
         ['tt', 'wx'].includes(key) &&
+        hostReference(node) &&
         !(kind === 'adapter' && key === (target === 'douyin' ? 'tt' : target === 'wechat' ? 'wx' : ''))
       )
         at(node, 'Host ' + key + ' belongs in its target adapter')
@@ -52,11 +70,21 @@ function inspect(file, kind, target, reference) {
     at(file, 'Unsupported reference directive')
   visit(file)
 }
-export function inspectGame(file) {
+export function inspectGame(file, exported) {
   inspect(parse(file), 'game', null, (spec, node) => {
     const dest = path.join(path.dirname(file), spec.replaceAll('\\', '/'))
-    if (/tenon(?!-api(?:\.ts)?$)(?:[/.]|$)/i.test(spec) || /^assets\/tenon(\/|$)/i.test(dest))
+    if (/tenon(?!-api(?:\.[jt]s)?$)(?:[/.]|$)/i.test(spec) || /^assets\/tenon(\/|$)/i.test(dest))
       at(node, 'Import Tenon only via assets/tenon-api.ts')
+    if (!spec.startsWith('.') || dest.replace(/\.[jt]s$/, '') !== api.slice(0, -3)) return
+    const decl = node.parent
+    const clause = decl.importClause
+    function requireExport(name) {
+      if (!exported.has(name.text))
+        at(name, 'Missing export "' + name.text + '" in ' + api + '. Add a named export or fix the import.')
+    }
+    if (clause?.name && !exported.has('default')) at(clause.name, 'Use a named import from ' + api)
+    const bindings = clause?.namedBindings ?? decl.exportClause
+    for (const item of bindings?.elements ?? []) requireExport(item.propertyName ?? item.name)
   })
 }
 
@@ -136,6 +164,7 @@ export function graph(target, preview = false) {
     visiting.pop()
     done.add(id)
   }
+  const exported = new Set()
   for (const node of entry.statements) {
     if (
       !ts.isExportDeclaration(node) ||
@@ -149,6 +178,7 @@ export function graph(target, preview = false) {
       at(node, 'Expected static named exports from ./tenon/<id>/index')
     const match = /^\.\/tenon\/([a-z][a-z0-9-]*)\/index$/.exec(node.moduleSpecifier.text)
     if (!match) at(node, 'Invalid module path, use ./tenon/<id>/index')
+    for (const item of node.exportClause.elements) exported.add(item.name.text)
     module(match[1], node)
   }
   if (outputs.size) put('.meta', modules + '.meta')
@@ -184,5 +214,5 @@ export function graph(target, preview = false) {
     expect(!names.has(key.toLowerCase()), key + ': case conflict')
     names.add(key.toLowerCase())
   }
-  return outputs
+  return { files: outputs, exported }
 }

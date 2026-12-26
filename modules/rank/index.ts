@@ -32,6 +32,7 @@ export function createFriendRank(key: string, title = '', options: RankOptions =
     async submit(score: number) {
       await write(score, false)
     },
+    /** Compares successful writes in this instance. Pass the saved best again after a failed upload. */
     submitBest: (score: number) => write(score, true),
     /** Select the native list without resetting the score queue. */
     show(relation = options.relation) {
@@ -39,6 +40,7 @@ export function createFriendRank(key: string, title = '', options: RankOptions =
       return show(key, title, { ...options, relation }, () => revision === ticket)
     },
     page: (delta: 1 | -1) => control(key, delta),
+    /** Cancel pending opens. Returns false when the host owns dismissal (Douyin). */
     hide() {
       revision++
       return control(key, 0)

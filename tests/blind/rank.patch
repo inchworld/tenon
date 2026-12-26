@@ -1,0 +1,37 @@
+diff --git a/assets/Task.ts b/assets/Task.ts
+index 7747ae7..1c4cb9e 100644
+--- a/assets/Task.ts
++++ b/assets/Task.ts
+@@ -1 +1,24 @@
+-export function seasonBoard(key: string, savedBest: number) { throw Error("TODO") }
++import { createFriendRank, maxRankScore } from './tenon-api'
++
++export function seasonBoard(key: string, savedBest: number) {
++  if (!Number.isInteger(savedBest) || savedBest < 0) throw new RangeError('Invalid saved best')
++
++  const board = createFriendRank(key)
++  let best = savedBest
++
++  return {
++    finish(score: number) {
++      if (!Number.isInteger(score) || score < 0) {
++        return Promise.reject(new RangeError('Invalid rank score'))
++      }
++      best = Math.max(best, score)
++      return board.submitBest(Math.min(best, maxRankScore))
++    },
++    open(list: 'friend' | 'all' = 'friend') {
++      return board.show(list)
++    },
++    close() {
++      return board.hide()
++    },
++  }
++}
+diff --git a/assets/tenon-api.ts b/assets/tenon-api.ts
+index ab9e27f..8eda53d 100644
+--- a/assets/tenon-api.ts
++++ b/assets/tenon-api.ts
+@@ -1 +1,2 @@
+ export { createScope, createEvents, realClock } from './tenon/core/index'
++export { createFriendRank, maxRankScore } from './tenon/rank/index'

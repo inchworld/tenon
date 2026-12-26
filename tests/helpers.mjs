@@ -26,7 +26,7 @@ export function commit(repo, label) {
   git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', label)
   return git(repo, 'rev-parse', 'HEAD')
 }
-export function snapshots(root) {
+export function snapshots(root, { blind = false } = {}) {
   const repo = root + '/source'
   fs.mkdirSync(repo)
   for (const name of [
@@ -35,6 +35,7 @@ export function snapshots(root) {
     'modules.meta',
     'tools',
     'examples',
+    'tests/README.md',
     'package.json',
     'README.md',
     'AGENTS.md',
@@ -42,7 +43,20 @@ export function snapshots(root) {
     'LICENSE',
     '.gitattributes',
   ])
-    fs.cpSync(pkg + '/' + name, repo + '/' + name, { recursive: true })
+    fs.cpSync(pkg + '/' + name, repo + '/' + name, {
+      recursive: true,
+      filter: (file) =>
+        !blind || name !== 'examples' || !/^(reward|migrate|leaderboard)\.ts$/.test(path.basename(file)),
+    })
+  if (blind) {
+    // Omit the solutions before the first commit so they never enter the local Git history.
+    const readme = fs.readFileSync(repo + '/README.md', 'utf8')
+    write(
+      repo + '/README.md',
+      readme.replace(/(?: · |、)\[[^\]]+\]\(examples\/(reward|migrate|leaderboard)\.ts\)/g, ''),
+    )
+    write(repo + '/tests/README.md', '请在游戏工程中运行对应平台的同步、检查、类型检查和行为测试。\n')
+  }
   git(repo, 'init', '-q')
   git(repo, 'config', 'core.safecrlf', 'false')
   git(repo, 'add', '-A')

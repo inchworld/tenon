@@ -20,7 +20,7 @@ export function shortId(uuid, keep = 5) {
   }
   return result
 }
-function validate(files, previous) {
+function validate(files, previous, exported) {
   const ids = new Map(),
     removed = new Map(),
     serialized = []
@@ -50,7 +50,7 @@ function validate(files, previous) {
       if (folder) return
       if (file.endsWith('.meta')) meta(file)
       if (/\.(scene|prefab|anim|asset|json)$/.test(file)) serialized.push(file)
-      if (file !== api && /\.[cm]?[jt]sx?$/.test(file)) inspectGame(file)
+      if (file !== api && /\.[cm]?[jt]sx?$/.test(file)) inspectGame(file, exported)
     },
     (rel) => rel === 'tenon' || rel === 'tenon.meta',
   )
@@ -127,8 +127,8 @@ export function run(target, sync = false, preview = false) {
   const last = stat(manifest) ? json(manifest) : null
   const previous = last?.files ?? {}
   verify(previous)
-  const files = graph(target, preview)
-  validate(files, previous)
+  const { files, exported } = graph(target, preview)
+  validate(files, previous, exported)
   const hashes = Object.create(null)
   for (const [key, file] of files) {
     hashes[key] = digest(file)
