@@ -22,6 +22,7 @@
 
 - 抖音展示前调用非强制登录，分区需要 3.5.0 及以上，relation 可以是 friend、all 或 default。登录期间调用 `hide()` 会取消待展示的请求。已经打开的原生榜由宿主控制翻页和关闭，此时 `hide()` 返回 false。
 - 每个用户和分区使用单独实例。`submitBest` 只按本实例已成功提交的值去重。跨重启的历史最高分由游戏提供，断网后下一局仍应重试最高分。接口要求 0 到 `maxRankScore` 之间的整数。若游戏允许更高分数，可只对上报值执行 `Math.min(best, maxRankScore)`，不要修改本地存档。
+- `onNewRecord(score, allowMetrics)` 和 `showFriends()` 默认共用一个单用户榜单。使用 `initServices` 时，把返回的 `board` 同时传给 `onNewRecord(score, allowMetrics, board)` 和 `showFriends(board)`。切换账号或赛季时换用对应实例，避免共用上报队列和最高分记录。
 - 在启动阶段用 `shareMenu(() => card, {timeline:true})` 设置微信朋友和朋友圈菜单或抖音分享菜单，保存返回的解绑函数。抖音主动分享支持 [模板、描述和邀请](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/open-capacity/retweet/share-param)。菜单注册不代表实际分享完成。
 - `createAds(units,{showFirst:true})` 从点击直接尝试展示，首次 show 拒绝后加载并重试一次。用 `isSupported(placement)` 同时检查广告位与宿主，`showRewarded(placement,onShown)` 的展示通知只用于统计。
 
@@ -32,6 +33,20 @@ login 只取一次性 code。[抖音登录](https://developer.open-douyin.com/do
 Node 服务器按游戏选用[微信换码](../adapters/wechat/login/session.cjs)或[抖音换码](../adapters/douyin/login/session.cjs)。调用 `await exchange({appid, secret}, request.body)`，第一个参数只来自服务端配置。返回的 id 和 anonymous 留在服务端，区分应用、渠道和匿名身份，再由自己的认证系统签发游戏会话。不要记录请求 URL 或把换码原始响应交给客户端。参见[微信 code2Session](https://developers.weixin.qq.com/minigame/dev/api-backend/open-api/login/auth.code2Session.html) 和[抖音小游戏 code2Session](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/server/log-in/code-2-session)。
 
 按平台后台定义事件和字段，获得同意后再调用 reportEvent。返回 true 表示调用已发出。微信使用 [reportEvent](https://developers.weixin.qq.com/minigame/dev/api/data-analysis/wx.reportEvent.html)，抖音使用 [reportAnalytics](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/data-analysis/tt-report-analytics)。启动时订阅 onUpdate，收到 ready 并保存进度、确认重启后再调用 applyUpdate。参考 [抖音更新机制](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/framework/runtime/update-mechanism) 和 [微信小游戏官方声明](https://github.com/wechat-miniprogram/minigame-api-typings)。
+
+## 官方云数据库直连
+
+[openProgress](autosave.ts) 使用 `createGameSave` 和 `platform`，把这两个名字分别从 `./tenon/save/index` 和 `./tenon/platform/index` 导出到游戏入口。调用 `await openProgress(gameId, profile, { wechat: wechatEnv, douyin: douyinEnv })`，传入已开通的公开环境 ID。省略某端的 ID 时该端只使用本地存档。Web 和 Tenon 预览构建只使用本地副本。不要把密钥、访问令牌或管理员凭据放入客户端。
+
+1. 微信按[小游戏云开发指南](https://docs.cloudbase.net/quick-start/frameworks/wechat-minigame-native)开通支持原生文档 SDK 和文档级隔离的环境，创建 `saves` 集合。按[创建者权限规则](https://docs.cloudbase.net/database/security-rules/)限制用户只能读写自己的记录。使用 `wx.cloud.database({env})`，查询条件中的 `_openid: '{openid}'` 由平台解析。若所选环境不支持此隔离方式或条件更新，使用下面的服务端模式，不能放宽为公共读写。
+2. 抖音按[小游戏进度存储指南](https://developer.open-douyin.com/docs/resource/zh-CN/developer/tools/cloud/develop-guide/local-develop/douyincloud-basedon-app/mini-game-how-to-use-cloud)开通文档型云数据库，创建 `saves` 并设置“仅创建者可读写”。使用 `tt.createCloud({envID})` 获取实例，等待 `cloud.database()` 后调用 [Collection API](https://developer.open-douyin.com/docs/resource/zh-CN/developer/tools/cloud/api-reference/cloud-database/client/sdk-collection)。该端依靠集合权限隔离不同用户。
+3. 同一账号在各设备使用稳定的 `profile` 和 `name`，默认分别为 `default` 和 `progress`。设备支持多账号时传入每个账号独立的非敏感标识。切换前先释放旧实例。两端身份独立，不做跨平台合并。发布前用两个真实账号检查互不可读写。
+
+直接设置 `cloud: { mode: 'database', env, collection: 'saves' }` 即可开启。每条记录含 `slot`（游戏、档案和槽名的 JSON 数组字符串）、`revision`（正整数）和 `payload`（含格式版本和数据的 JSON 字符串）。身份和文档 ID 由平台设置。若平台允许，配置平台所有者字段与 `slot` 的联合唯一索引，勿单独将 `slot` 设为全局唯一。首次创建后回读，重复记录会停止写入并报错，需在控制台核对备份后处理。仅客户端查询和新增无法保证并发首写的唯一性。
+
+已有记录更新时按文档 ID、槽名和旧版本进行条件写入。自动同步错误通过 `onError` 报告，可查 `save.error`。网络失败后再次同步会先读云端。两端同时修改时保留本地记录，用 `save.data` 和 `save.conflict` 展示两份数据。明确选择后再执行 `await save.resolve('local')` 或 `await save.resolve('cloud')`，不要对消耗品直接取最大值。云端未来版本、记录缺失或校验失败时先核对数据，不要重发奖励。
+
+直连只适用于允许玩家自行修改本人进度的场景。需要可信发奖或强制执行版本规则时可传 `cloud: { mode: 'server', env, service }` 使用下方服务端路径。自行控制发送时机也可以使用低层 `createCloudSave({env, collection}, valid)`。
 
 ## 可选云存档
 

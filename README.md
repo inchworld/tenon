@@ -2,14 +2,14 @@
 
 Cocos Creator 3.8 的轻量 TypeScript 基础层。Creator 3.8.8、Node 24、npm、Git。MIT。
 
-**1.0.0-rc.1 候选版**适合在测试工程中试用。微信、抖音的真实广告、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。升级已有游戏前请备份存档。
+**1.0.0-rc.2 候选版**新增自动存档、可选云数据库直连和分块增量保存。升级已有游戏前请备份存档，阅读[更新记录和迁移说明](CHANGELOG.md)。微信、抖音的真实广告、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。
 
 ## 接入
 
 在游戏目录安装固定标签，也可将标签替换为已审核的完整提交。
 
 ```sh
-npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.0.0-rc.1
+npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.0.0-rc.2
 ```
 
 合并 `"tenon": "tenon"` 到 package.json 的 scripts，保留 Creator 设置。提交声明和 package-lock.json。游戏 .gitignore 追加 `/node_modules/`、`/assets/tenon/`、`/assets/tenon.meta`、`/.tenon/`，每行一项。
@@ -19,6 +19,7 @@ npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.0.0-r
 ```ts
 export { createAudio } from './tenon/audio/index'
 export { createStorage } from './tenon/storage/index'
+export { createGameSave } from './tenon/save/index'
 export { createAds } from './tenon/ads/index'
 export type { RewardedResult } from './tenon/ads/index'
 ```
@@ -55,11 +56,65 @@ export type { RewardedResult } from './tenon/ads/index'
 
 例如在 `assets/tenon-api.ts` 导出 `export { createAds, type RewardedAds, type RewardedResult } from './tenon/ads/index'`，同级游戏脚本使用 `import { createAds, type RewardedAds, type RewardedResult } from './tenon-api'`。表中的模块前缀用来定位目录。
 
+### 休闲游戏自动存档
+
+在游戏入口导出 `createGameSave`，每个玩家和槽只保留一个实例。只在本地保存时可省略 `cloud`。完整示例见 [openProgress](examples/autosave.ts)，两端环境配置见[官方云数据库直连](examples/release.md#官方云数据库直连)。
+
+```ts
+import { createGameSave } from './tenon-api'
+
+async function openGame() {
+  const save = createGameSave({
+    gameId: 'puzzle',
+    defaults: { level: 1, hints: 0, sound: true },
+    onError: console.warn,
+  })
+  await save.load()
+  save.update({ sound: false })
+  return save
+}
+```
+
+- `load()` 有本地记录时立即返回并在后台查询云端。首次无本地记录时等待一次云端读取，失败使用默认值并报告错误。本地损坏无法恢复时抛错，不能清空重建。云端较新且本地无待办时先保存再通知 `onRestore(data)`。用 `save.data` 取独立副本，用 `update(patch)` 浅合并。只保存 JSON 对象，默认检查顶层字段及类型，嵌套数据和数值范围请指定 `valid`。
+- 默认从首次修改起合并 250 毫秒，`autosaveMs: 0` 改为每次本地写入。重要奖励调用 `save.flush()` 立即保存。开启云端后有变化时默认每 60 秒同步，间隔通过 `syncIntervalMs` 调整。通关可调用 `await save.sync()`，它先写本地，再同步云端。本地模式返回 false。并发调用共用当前请求，上传期间的后续修改留给下一轮。
+- 切后台先写本地并尝试上传，回前台再次核对。退出或切换账号前调用 `save.dispose()` 刷新本地并注销监听。写盘失败需处理异常后重试。进程突然终止可能丢失合并窗口内的修改。`dirty` 表示尚未写入本地，`pending` 表示尚未确认上云。已写盘的待办可在重启后重试。
+- `version` 默认 1，`migrate` 按源版本逐步转换业务数据。自动存档使用独立槽，原有 `createStorage` 和分块存档不自动迁入。环境、集合、玩家或槽名改变都会切换本地副本，发布前固定这些配置。需要从本地模式升级时，先备份和读取旧槽，再按游戏规则核对云端并迁入。
+
 ### 存档升级时的读写顺序
 
 需要合并最高分等历史数据时先 `read()`，比较后再 `write()`。首次直接写入也会验证旧键或运行旧版本的迁移函数。验证通过后只提交本次写入的新值，不会自动合并。迁移函数和旧键解码函数应保持无副作用。
 
 当前记录损坏时可以读取有效备份，结果标记 `recovered: true`。无法恢复、缺失迁移步骤、旧键解码失败或发现未来版本时，不要捕获错误后写入默认值。旧键只在新存档为空时读取，迁移后原键保留。
+
+### 高频更新与缓存
+
+- `slot.write(value)` 仍同步保存。一个存档槽由一个写入方持有，复用同一实例可减少重复解析。槽会保留最近校验过的主档和备份字符串；校验规则应保持稳定。大存档按独立更新的数据分槽，避免每帧写入。
+- 可以丢弃中间状态时，用 `slot.defer(() => latestValue)` 替换待保存的取值函数，`slot.dirty` 表示有待写入状态。调用 `slot.flush()` 时才取值并同步提交。没有待办时返回 false，失败抛错并保留请求，成功的直接写入也会清除待办。提交前 `read()` 仍读持久化数据，进程退出会丢失未提交的改动。参见 [bufferedProgress](examples/release.ts) 的定时、后台与退出处理。重要结算立即保存并处理异常。
+- 大存档用 `await slot.writeAsync(value)`，合并多次改动后用 `await slot.flushAsync()`。参见 [inventorySaves](examples/release.ts)。调用时同步取值并序列化，随后按帧校验、写候选、备份、更新主档，每次写完都回读。首次建档没有旧档可回退，候选和主档在同一段写完。格式和键名不变。单次序列化、校验或宿主写入仍可能耗时较长。两个方法都可在末尾传入返回 Promise 的暂停函数，默认等下一帧，帧回调不可用或停滞时用定时器。
+- 等待 Promise 成功后再确认保存。每个槽同时只启动一次异步保存，重叠调用会拒绝。等待期间的 `defer` 留给下一次提交，`dirty` 只跟踪待提交的取值函数。异步刷新失败后保留待办，检查错误和已提交状态再重试。切后台可用同步 `flush()` 抢先提交待办，单独调用 `writeAsync` 不会生成待办。同步写入成功或等待时检测到记录变化，原异步任务会拒绝，调用方需处理该异常。仍须保证同一存档只有一个写入方。
+- `createPages(parent, 3)` 最多缓存三个指定保留的页面，包含当前缓存页，优先淘汰最久未使用的页面。默认不限制数量，传 0 禁用缓存。`pages.evict(prefab)` 和 `pages.clearCache()` 分别清理指定或全部缓存，当前页会保留到卸载。
+- `applyFrameRate(rate)` 跳过已成功应用的相同档位。回前台时用 `applyFrameRate(rate, true)` 重新通知宿主。页面和帧率示例见 [screen 与 pacing](examples/release.ts)。
+
+### 大存档只保存修改页
+
+背包、地图等数据可按稳定的页名拆分。必须同时生效的金币和道具变更放在同一实例、同一次提交中。每个存档只允许一个写入方。下面的例子把两个数值一起保存。
+
+```ts
+const save = createStorage(gameId).partitioned('run', {
+  version: 1,
+  valid: (v): v is number => Number.isSafeInteger(v),
+})
+save.set('coins', 900)
+save.set('potion', 1)
+await save.flushAsync()
+const snapshot = save.read()
+if (snapshot.found) console.log(snapshot.value.get('coins'))
+```
+
+- `set(name, value)` 立即序列化一页并调用 `valid(value, name)`。批量建档可用 `defer(name, supplier)` 跨帧取值，调用方应为同一批次提供不可变数据。每页最后一次操作生效，`remove(name)` 暂存删除。用稳定 ID 或固定页号，建议先试约 32 KiB 一页。页、清单、临时记录均须满足宿主单键限制。
+- `flush()` 同步提交，`flushAsync(pause?)` 默认按帧分批，写入新一版返回 true，无变化时返回 false。提交前 `read()` 只读已发布的整批，返回独立的 Map。读取和首次打开已有存档需要同步验证整档，宜在加载时完成，之后复用实例。`dirty` 跟踪待办和待提交的迁移。等待期间新修改留到下一批，异步提交不可重叠，切后台可用同步提交抢先完成。
+- 两份清单轮换，页写入新键并回读验证，再发布清单。只写变化页和另一份清单还缺少的副本。常驻约两份数据，整档替换时预留约三份及元数据空间。校验值用于检测意外损坏。遇到损坏会尝试同代副本或完整旧版本，留意 `recovered` 和 `interrupted`。中断后的临时页会在下一次刷新时清理。清理失败不会撤销已发布的提交。写入报错后先重读确认，避免重复发奖。检测到其他写入方时重新开槽核对进度，不能直接重放旧修改。
+- `migrate` 按源版本逐步转换整份 Map，读取后需显式刷新持久化。普通槽和分块槽使用独立键，同名不会自动导入或双写。[openPagedInventory](examples/release.ts) 演示首次导入旧档、紧凑编码及分页更新。旧客户端只看到导入时保留的旧进度，降级前需显式导出或恢复备份。云存档协议独立，不会自动同步这些页。
 
 ### 接入检查
 
@@ -79,6 +134,7 @@ export type { RewardedResult } from './tenon/ads/index'
 | [pages](modules/pages/index.ts) | createPages 挂载和缓存 Prefab，requireNode 校验节点路径和组件 |
 | [audio](modules/audio/index.ts) | 音乐、可打断音效、oneShot 叠播、duck 压低背景音、广告占用 |
 | [storage](modules/storage/index.ts) | 版本化 JSON、legacy 旧存档导入、rawStore 原始键值 |
+| [save](modules/save/index.ts) | createGameSave，自动保存、后台刷新、离线重试和云端恢复 |
 | [config](modules/config/index.ts) | 加载、校验与深度冻结 |
 | [pool](modules/pool/index.ts) | 对象复用与容量管理 |
 | [ads](modules/ads/index.ts) | 激励视频按位置检查，支持点击即播、展示回调和冷启动重试 |
@@ -96,7 +152,7 @@ export type { RewardedResult } from './tenon/ads/index'
 | [update](modules/update/index.ts) | onUpdate、applyUpdate，更新就绪后由游戏确认重启 |
 | [analytics](modules/analytics/index.ts) | reportEvent、createAnalytics，按授权开关、事件映射与公共字段上报 |
 | [login](modules/login/index.ts) | login 获取临时凭证，服务端换取会话 |
-| [cloud](modules/cloud/index.ts) | createCloudSave，云函数读写、版本冲突和数据校验 |
+| [cloud](modules/cloud/index.ts) | createCloudSave，官方云数据库直连、云函数读写、版本冲突和数据校验 |
 | [rank](modules/rank/index.ts) | createFriendRank，按最佳分串行上报、微信子域翻页、抖音好友榜和总榜 |
 | [recording](modules/recording/index.ts) | recordGame，抖音录屏分享和微信原生对局回放按钮 |
 

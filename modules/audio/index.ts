@@ -36,8 +36,10 @@ export function createAudio(
   }
   function update() {
     if (disposed) return
-    music.volume = muted ? 0 : m * gain
-    effects.volume = muted ? 0 : s
+    const musicLevel = muted ? 0 : m * gain
+    const effectLevel = muted ? 0 : s
+    if (music.volume !== musicLevel) music.volume = musicLevel
+    if (effects.volume !== effectLevel) effects.volume = effectLevel
     const next = audible() && wanted
     if (!audible()) stopEffect()
     if (next !== playing) {
@@ -99,8 +101,11 @@ export function createAudio(
     stopMusic,
     /** Relative to user volume. Pass dt * speed for gradual changes. */
     duck(ratio: number, blend = 1) {
-      gain += (volume(ratio) - gain) * volume(blend)
-      if (!disposed) music.volume = muted ? 0 : m * gain
+      const delta = (volume(ratio) - gain) * volume(blend)
+      if (disposed || delta === 0) return
+      gain += delta
+      if (Math.abs(ratio - gain) < 1e-6) gain = ratio
+      if (!muted && m) music.volume = m * gain
     },
     /** Fire and forget. Already playing one-shots cannot be interrupted. */
     oneShot(clip: AudioClip, level = 1) {

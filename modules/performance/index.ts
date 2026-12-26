@@ -1,11 +1,14 @@
 import { game } from 'cc'
 import { prefer } from './driver'
-export function applyFrameRate(rate: 30 | 60) {
+let preferred: number | undefined
+/** Force a refresh when returning to the foreground. */
+export function applyFrameRate(rate: 30 | 60, force = false) {
   if (game.frameRate !== rate) game.frameRate = rate
+  else if (!force && rate === preferred) return
   try {
-    prefer(rate)
+    preferred = prefer(rate) ? rate : undefined
   } catch {
-    /* The engine cap still applies. */
+    preferred = undefined
   }
 }
 export const frameRateModes = ['eco', 'auto', 'smooth'] as const

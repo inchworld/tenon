@@ -1,0 +1,334 @@
+import { createStorage, type Store } from '../storage/index'
+import { createCloudSave, SaveConflict, type DatabaseConfig, type CloudConfig } from '../cloud/index'
+import { createScope, type Clock, type Release } from '../core/index'
+import { onForeground } from '../lifecycle/index'
+import { platform } from '../platform/index'
+import { previewBuild } from '../environment/index'
+
+export interface GameSaveOptions<T extends object> {
+  gameId: string
+  name?: string
+  /** Stable profile name, independent of the platform's owner check. */
+  profile?: string
+  defaults: T
+  version?: number
+  valid?: (data: unknown) => data is T
+  migrate?: Record<number, (data: unknown) => unknown>
+  cloud?: (DatabaseConfig & { mode?: 'database' }) | (CloudConfig & { mode: 'server' })
+  autosaveMs?: number
+  syncIntervalMs?: number
+  onError?: (error: unknown) => void
+  onRestore?: (data: T) => void
+  store?: Store
+  clock?: Clock
+}
+
+type State<T> = { data: T; revision: number; pending: boolean }
+type Payload = { version: number; data: unknown }
+
+function copy<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value))
+}
+// Database round trips may reorder object keys. Array positions remain meaningful.
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => same(v, b[i]))
+  if (!record(a) || !record(b)) return false
+  const keys = Object.keys(a)
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((k) => Object.prototype.hasOwnProperty.call(b, k) && same(a[k], b[k]))
+  )
+}
+const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const revision = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+
+/** One active instance per profile and slot. Local snapshots survive failed cloud requests. */
+export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
+  const {
+    gameId,
+    name = 'progress',
+    profile = 'default',
+    version = 1,
+    autosaveMs = 250,
+    syncIntervalMs = 60000,
+  } = options
+  if (!name.trim() || !profile.trim()) throw Error('Missing save identity')
+  if (!revision(autosaveMs) || !revision(syncIntervalMs) || !syncIntervalMs)
+    throw Error('Invalid save interval')
+  const defaults = copy(options.defaults)
+  if (!record(defaults)) throw Error('Expected JSON object defaults')
+  function valid(data: unknown): data is T {
+    if (!record(data)) return false
+    if (options.valid) return options.valid(data)
+    return Object.keys(defaults).every((k) => {
+      const v = defaults[k as keyof T]
+      return (
+        Object.prototype.hasOwnProperty.call(data, k) &&
+        (v === null
+          ? data[k] === null
+          : data[k] !== null && typeof v === typeof data[k] && Array.isArray(v) === Array.isArray(data[k]))
+      )
+    })
+  }
+  if (!valid(defaults)) throw Error('Invalid defaults')
+  const config = !previewBuild && platform.target !== 'web' ? options.cloud : undefined
+  const remote =
+    config &&
+    createCloudSave(
+      config,
+      (v): v is Payload => record(v) && revision(v.version) && v.version > 0 && record(v.data),
+    )
+  const key = JSON.stringify([gameId, profile, name])
+  const namespace = config
+    ? [
+        platform.target,
+        config.env,
+        ...('collection' in config
+          ? ['database', config.collection]
+          : ['server', config.service, config.path]),
+      ]
+    : []
+  const localKey = 'auto:' + JSON.stringify([name, profile, previewBuild, ...namespace])
+  const migrations: Record<number, (v: unknown) => unknown> = {}
+  for (const [from, step] of Object.entries(options.migrate ?? {})) {
+    migrations[Number(from)] = (v) => {
+      if (!record(v) || !revision(v.revision) || typeof v.pending !== 'boolean')
+        throw Error('Invalid local save')
+      return { data: step(v.data), revision: v.revision, pending: !!remote }
+    }
+  }
+  const slot = createStorage(gameId, options.store).slot<State<T>>(localKey, {
+    version,
+    valid: (v): v is State<T> =>
+      record(v) && revision(v.revision) && typeof v.pending === 'boolean' && valid(v.data),
+    migrate: migrations,
+  })
+  function upgrade(payload: Payload) {
+    if (payload.version > version) throw Error('Future cloud version')
+    let data = payload.data
+    for (let v = payload.version; v < version; v++) {
+      const step = options.migrate?.[v]
+      if (!step) throw Error('Missing cloud migration from ' + v)
+      data = step(data)
+    }
+    if (!valid(data)) throw Error('Invalid cloud save')
+    return data
+  }
+
+  const scope = createScope(options.clock)
+  let state: State<T> = { data: defaults, revision: 0, pending: false }
+  let loaded = false,
+    visible = true,
+    dirty = false
+  let cancelLocal: Release | undefined, cancelCloud: Release | undefined
+  let flight: Promise<boolean> | undefined
+  let conflict: { data: T; revision: number; upgrade: boolean } | undefined
+  let error: unknown
+  let localError: unknown
+  function ready() {
+    if (scope.disposed) throw Error('Save disposed')
+    if (!loaded) throw Error('Load save first')
+  }
+  function scheduleLocal() {
+    if (dirty && visible && !cancelLocal && !scope.disposed)
+      cancelLocal = scope.after(autosaveMs || 250, () => {
+        try {
+          flush()
+        } catch (e) {
+          options.onError?.(e)
+        }
+      })
+  }
+  function flush() {
+    ready()
+    cancelLocal?.()
+    cancelLocal = undefined
+    if (!dirty) return false
+    try {
+      slot.write(state)
+      localError = undefined
+      dirty = false
+      return true
+    } catch (e) {
+      localError = e
+      throw e
+    } finally {
+      scheduleLocal()
+    }
+  }
+  function scheduleCloud() {
+    if (remote && visible && !scope.disposed && !conflict && !cancelCloud)
+      cancelCloud = scope.after(syncIntervalMs, () => {
+        cancelCloud = undefined
+        void background()
+      })
+  }
+  function update(patch: Partial<T>) {
+    ready()
+    const data = copy({ ...state.data, ...patch })
+    if (!valid(data)) throw Error('Invalid save update')
+    if (same(state.data, data)) return
+    state = { ...state, data, pending: !!remote }
+    dirty = true
+    scheduleCloud()
+    if (!autosaveMs || !visible) flush()
+    else scheduleLocal()
+  }
+
+  // Commit locally before publishing a restored snapshot or advancing the acknowledged revision.
+  function accept(next: State<T>) {
+    slot.write(next)
+    localError = undefined
+    state = next
+    dirty = false
+    cancelLocal?.()
+    cancelLocal = undefined
+  }
+  async function exchange() {
+    if (!remote) return false
+    const result = await remote.read(key)
+    if (scope.disposed) return false
+    if (result.found) {
+      const data = upgrade(result.value)
+      const newer = { data, revision: result.revision, upgrade: result.value.version < version }
+      // An interrupted acknowledgement can be recovered without reapplying the edit.
+      const advanced = result.revision > state.revision
+      const differs = !same(state.data, data)
+      // Pending edits require an unchanged base. A clean copy may only change at a new revision.
+      if (result.revision < state.revision || (differs && (state.pending ? advanced : !advanced))) {
+        conflict = newer
+        throw new SaveConflict()
+      }
+      if (advanced || (!state.pending && newer.upgrade)) {
+        accept({ data, revision: result.revision, pending: newer.upgrade })
+        if (differs) options.onRestore?.(copy(data))
+      }
+    } else if (state.revision) {
+      throw Error('Cloud save missing')
+    }
+    if (scope.disposed || !state.pending) return true
+    flush()
+    const sent = state
+    const ack = await remote.write(key, { version, data: sent.data }, sent.revision).catch(async (e) => {
+      if (e instanceof SaveConflict && !scope.disposed) {
+        const latest = await remote.read(key)
+        if (latest.found && !scope.disposed)
+          conflict = {
+            data: upgrade(latest.value),
+            revision: latest.revision,
+            upgrade: latest.value.version < version,
+          }
+      }
+      throw e
+    })
+    if (scope.disposed) return false
+    if (!ack.found || ack.value.version !== version || !same(ack.value.data, sent.data))
+      throw Error('Unconfirmed save')
+    // A second update may have arrived during the write. Never replace it with the response.
+    accept({ data: state.data, revision: ack.revision, pending: !same(state.data, sent.data) })
+    return true
+  }
+  function sync(): Promise<boolean> {
+    ready()
+    cancelCloud?.()
+    cancelCloud = undefined
+    try {
+      flush()
+    } catch (e) {
+      scheduleCloud()
+      return Promise.reject(e)
+    }
+    if (conflict) return Promise.reject(new SaveConflict())
+    if (flight) return flight
+    flight = exchange()
+      .then(
+        (result) => {
+          error = undefined
+          return result
+        },
+        (e) => {
+          error = e
+          scheduleCloud()
+          throw e
+        },
+      )
+      .finally(() => {
+        flight = undefined
+        if (state.pending) scheduleCloud()
+      })
+    return flight
+  }
+  async function background() {
+    try {
+      await sync()
+    } catch (e) {
+      if (!scope.disposed) options.onError?.(e)
+    }
+  }
+  function visibility(shown: boolean) {
+    if (visible === shown) return
+    visible = shown
+    if (!shown) {
+      cancelCloud?.()
+      cancelCloud = undefined
+    }
+    // sync() flushes the local journal synchronously, even during another request.
+    if (shown || dirty || state.pending) void background()
+  }
+  return {
+    async load() {
+      if (scope.disposed) throw Error('Save disposed')
+      if (!loaded) {
+        const saved = slot.read()
+        if (saved.found) state = saved.value
+        loaded = true
+        if (platform.supports('lifecycle')) scope.own(onForeground(visibility))
+        if (remote) {
+          const initial = background()
+          // Existing players can resume immediately even when the network is slow.
+          if (!saved.found) await initial
+        }
+      } else if (flight) await flight.catch(() => {})
+      return copy(state.data)
+    },
+    get data() {
+      ready()
+      return copy(state.data)
+    },
+    get dirty() {
+      return dirty
+    },
+    get pending() {
+      return state.pending
+    },
+    get error() {
+      return localError ?? error
+    },
+    get conflict() {
+      return conflict ? copy(conflict.data) : undefined
+    },
+    update,
+    flush,
+    sync,
+    /** Explicitly select one whole snapshot. A newer competing write still fails the revision check. */
+    resolve(choice: 'local' | 'cloud') {
+      ready()
+      if (!conflict) throw Error('No save conflict')
+      if (choice !== 'local' && choice !== 'cloud') throw Error('Invalid conflict choice')
+      accept({
+        data: choice === 'local' ? state.data : conflict.data,
+        revision: conflict.revision,
+        pending: choice === 'local' || conflict.upgrade,
+      })
+      conflict = undefined
+      error = undefined
+      return sync()
+    },
+    dispose() {
+      if (scope.disposed) return
+      if (loaded) flush()
+      scope.dispose()
+    },
+  }
+}

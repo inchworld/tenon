@@ -3,10 +3,8 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const fs = require('node:fs')
 const http = require('node:http')
-async function preview() {
-  const root = path.resolve(
-    process.argv[2] ?? path.join(fs.readFileSync('.creator-test', 'utf8'), 'web/build/web'),
-  )
+async function preview(directory, inspect) {
+  const root = path.resolve(directory ?? path.join(fs.readFileSync('.creator-test', 'utf8'), 'web/build/web'))
   assert(fs.existsSync(path.join(root, 'index.html')), 'Run npm run creator first')
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost')
@@ -56,6 +54,11 @@ async function preview() {
     await page.goto('http://127.0.0.1:' + server.address().port)
     await done
     assert(ready.includes('TENON_READY web 1 First true'))
+    if (inspect) {
+      const result = await inspect(page, browser)
+      assert.deepEqual(errors, [])
+      return result
+    }
     const click = async (y, result) => {
       await page.evaluate(
         () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
@@ -85,6 +88,78 @@ async function preview() {
       )
       console.log('Viewport OK', width, height)
     }
+    const saved = await page.evaluate(async () => {
+      const { createStorage } = await System.import('chunks:///_virtual/tenon-api.ts')
+      const open = () =>
+        createStorage('test').slot('large', {
+          version: 1,
+          valid: (value) => typeof value?.data === 'string',
+        })
+      const slot = open()
+      const data = 'a'.repeat(1024 * 1024)
+      const original = { data }
+      const first = slot.writeAsync(original)
+      original.data = 'changed'
+      await first
+      slot.defer(() => ({ data: data + 'b' }))
+      const committed = await slot.flushAsync()
+      const current = open().read()
+      const key = 'tenon:test:large'
+      return (
+        committed &&
+        !slot.dirty &&
+        current.value.data === data + 'b' &&
+        !current.interrupted &&
+        localStorage.getItem(key + ':backup') === JSON.stringify({ version: 1, value: { data } }) &&
+        localStorage.getItem(key + ':candidate') === null
+      )
+    })
+    assert.equal(saved, true)
+    console.log('1 MiB async save and backup OK')
+    const batch = await page.evaluate(async () => {
+      const { createStorage } = await System.import('chunks:///_virtual/tenon-api.ts')
+      const open = () =>
+        createStorage('test').partitioned('large', {
+          version: 1,
+          valid: (v) => typeof v === 'string',
+        })
+      const slot = open()
+      for (let i = 0; i < 32; i++) slot.defer('bag/' + i, () => 'a'.repeat(32768))
+      await slot.flushAsync()
+      slot.set('bag/8', 'potion')
+      slot.set('coins', '90')
+      await slot.flushAsync()
+      const data = open().read()
+      return (
+        data.found &&
+        !data.interrupted &&
+        !data.recovered &&
+        data.value.size === 33 &&
+        data.value.get('bag/8') === 'potion' &&
+        data.value.get('coins') === '90' &&
+        data.value.get('bag/7').length === 32768 &&
+        localStorage.getItem('tenon:test:large') !== null
+      )
+    })
+    assert.equal(batch, true)
+    console.log('Partitioned 1 MiB save and atomic update OK')
+    const progress = await page.evaluate(async () => {
+      const { createGameSave } = await System.import('chunks:///_virtual/tenon-api.ts')
+      const open = () => createGameSave({ gameId: 'browser-test', defaults: { level: 1 }, autosaveMs: 20 })
+      const first = open()
+      await first.load()
+      first.update({ level: 2 })
+      first.update({ level: 3 })
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      if (first.dirty) throw Error('Autosave timer did not flush')
+      first.dispose()
+      const second = open()
+      const data = await second.load()
+      second.dispose()
+      return data
+    })
+    assert.deepEqual(progress, { level: 3 })
+    console.log('Simple autosave and reopen OK')
     assert.deepEqual(errors, [])
     console.log('Scene and Prefab OK')
   } finally {
@@ -93,7 +168,9 @@ async function preview() {
     server.close()
   }
 }
-preview().catch((e) => {
-  console.error(e)
-  process.exitCode = 1
-})
+module.exports = { preview }
+if (require.main === module)
+  preview(process.argv[2]).catch((e) => {
+    console.error(e)
+    process.exitCode = 1
+  })

@@ -36,12 +36,17 @@ export function checkEmittedCore(zip) {
   const scope = createScope(),
     events = createEvents(),
     results = []
-  scope.own(events.on('tick', (n) => results.push(n)))
+  const off = events.on('tick', (n) => results.push(n))
+  scope.own(off)
   scope.own(() => results.push(3))
   scope.own(() => results.push(2))
   events.emit('tick', 1)
   assert.equal(scope.dispose().length, 0)
   events.emit('tick', 4)
-  assert.deepEqual(results, [1, 2, 3])
+  const current = events.on('tick', (n) => results.push(n))
+  off()
+  events.emit('tick', 5)
+  current()
+  assert.deepEqual(results, [1, 2, 3, 5])
   console.log('Emitted events and cleanup OK')
 }

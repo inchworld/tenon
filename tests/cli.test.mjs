@@ -59,14 +59,14 @@ test('A/B/E | independent npm Git installs, target switches, update, npm ci roll
     assert(fs.existsSync(source + '/' + file))
   assert.match(read(a + '/AGENTS.md'), /tenon-api/)
   assert.match(read(a + '/AGENTS.md'), /typecheck/)
-  for (const doc of ['README.md', 'tests/README.md', 'examples/release.md']) {
+  for (const doc of ['README.md', 'CHANGELOG.md', 'tests/README.md', 'examples/release.md']) {
     const file = path.join(source, doc)
     for (const [, link] of read(file).matchAll(/\]\((?!https?:|#)([^)#]+)/g))
       assert(fs.existsSync(path.join(path.dirname(file), link)), doc + ': missing installed link ' + link)
   }
   write(a + '/assets/Probe.ts', read(pkg + '/tests/creator/Probe.ts'))
   write(a + '/assets/units.ts', 'export const units: Record<string,string> = {}')
-  const examples = ['start', 'reward', 'settings', 'release', 'migrate', 'leaderboard']
+  const examples = ['start', 'reward', 'settings', 'release', 'migrate', 'leaderboard', 'autosave']
   for (const file of examples)
     write(
       a + '/assets/' + file + '.ts',
@@ -145,6 +145,9 @@ test('A/B/E | independent npm Git installs, target switches, update, npm ci roll
     live=false
     global.location.hostname='localhost'
     async function run(){
+      const {createCloudSave}=require('./dist/tenon/cloud/index.js')
+      const db=createCloudSave({env:'live',collection:'saves'},Number.isInteger)
+      await assert.rejects(db.read('level'),/disabled in preview/)
       for(const status of ['completed','cancelled','unavailable','noFill']){
         const driver=previewAd(status)
         assert(driver)

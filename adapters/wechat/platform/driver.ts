@@ -5,8 +5,10 @@ export const driver = {
     if (typeof wx === 'undefined') return false
     if (feature === 'device')
       return typeof wx.getWindowInfo === 'function' || typeof wx.getSystemInfoSync === 'function'
-    if (feature === 'cloud')
-      return typeof (wx.cloud as { callFunction?: unknown } | undefined)?.callFunction === 'function'
+    if (feature === 'cloud') {
+      const cloud = wx.cloud as { callFunction?: unknown; database?: unknown } | undefined
+      return typeof cloud?.callFunction === 'function' || typeof cloud?.database === 'function'
+    }
     if (feature === 'banner')
       return typeof wx.createCustomAd === 'function' || typeof wx.createBannerAd === 'function'
     const keys: Record<string, string[]> = {

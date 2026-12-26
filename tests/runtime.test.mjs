@@ -27,6 +27,19 @@ test('core | reverse cleanup, exceptions, timer cancellation and unsubscription'
   assert.equal(c.tasks.size, 0)
   assert.deepEqual(log, [0, 3, 2, 1])
 })
+test('core | stale unsubscribe cannot detach a replacement listener', () => {
+  const events = use('core').createEvents()
+  const log = []
+  const listen = (value) => log.push(value)
+  const old = events.on('tick', listen)
+  old()
+  const current = events.on('tick', listen)
+  old()
+  events.emit('tick', 1)
+  current()
+  events.emit('tick', 2)
+  assert.deepEqual(log, [1])
+})
 test('config | validation and deep readonly copy', async () => {
   const { loadConfig } = use('config')
   const value = { a: [0] }
@@ -144,6 +157,62 @@ test('G | 100 singleton masked opens, queue, cancelled loads and scene re-entry'
     assert.equal(masks + live + scene.count, 0)
   }
   assert.equal(shows, 102)
+})
+test('G | opening a queued popup during cleanup loads and releases it once', async () => {
+  const ui = use('ui').createUI()
+  const log = []
+  const next = {
+    key: 'next',
+    queue: true,
+    async load() {
+      log.push('load')
+      return {
+        show() {
+          log.push('show')
+          return () => log.push('hide')
+        },
+        dispose: () => log.push('dispose'),
+      }
+    },
+  }
+  let opened
+  await ui.open({
+    key: 'first',
+    queue: true,
+    load: async () => ({
+      show: () => () => {
+        opened = ui.open(next)
+      },
+      dispose() {},
+    }),
+  })
+  ui.close('first')
+  assert.equal(ui.open(next), opened)
+  assert.equal(await opened, true)
+  ui.dispose()
+  assert.deepEqual(log, ['load', 'show', 'hide', 'dispose'])
+  assert.equal(ui.count, 0)
+})
+test('G | cleanup cancelling the next popup advances the queue only once', async () => {
+  const ui = use('ui').createUI()
+  const loads = []
+  const open = (key, hide = () => {}) =>
+    ui.open({
+      key,
+      queue: true,
+      async load() {
+        loads.push(key)
+        return { show: () => hide, dispose() {} }
+      },
+    })
+  await open('first', () => ui.close('second'))
+  const second = open('second')
+  const third = open('third')
+  ui.close('first')
+  assert.equal(await second, false)
+  assert.equal(await third, true)
+  assert.deepEqual(loads, ['first', 'third'])
+  ui.dispose()
 })
 test('G | pool bounds, ownership and reset', () => {
   let destroyed = 0
