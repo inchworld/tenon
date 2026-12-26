@@ -1,6 +1,24 @@
 import { driver } from './driver'
 import { claimFullscreen } from '../fullscreen/index'
 import { createScope, type Clock } from '../core/index'
+import { previewAd, type Outcome } from '../preview/index'
+import type { AdDriver } from '../ad-driver/index'
+export type { AdDriver, Video } from '../ad-driver/index'
+
+type Units = Readonly<Record<string, string>>
+export type AdMode = 'disabled' | 'mock' | 'real'
+export interface AdsConfig {
+  readonly mode: AdMode
+  /** Declare placements even in mock mode. Their IDs may be empty during development. */
+  readonly units: Units
+  /** Only used by mock mode in a permitted preview. Defaults to completed. */
+  readonly mockOutcome?: Outcome
+}
+
+// A legacy placement can itself be named "mode" or "units".
+function configured(value: Units | AdsConfig): value is AdsConfig {
+  return Object.prototype.hasOwnProperty.call(value, 'units') && typeof value.units !== 'string'
+}
 
 export type RewardedStatus =
   'completed' | 'cancelled' | 'unavailable' | 'busy' | 'timeout' | 'error' | 'disposed'
@@ -15,25 +33,11 @@ export interface RewardedAds {
   showRewarded(placement: string, onShown?: () => void): Promise<RewardedResult>
   dispose(): void
 }
-export interface Video {
-  load(): Promise<unknown>
-  show(): Promise<unknown>
-  onClose(fn: (result?: { isEnded?: boolean; adUnitId?: string }) => void): void
-  offClose?(fn: Function): void
-  onError(fn: (error: unknown) => void): void
-  offError?(fn: Function): void
-  destroy?(): void | Promise<unknown>
-}
-export interface AdDriver {
-  supported(): boolean
-  create(adUnitId: string): Video | undefined
-  reset(video: Video): void
-}
 let sequence = 0
 
 /** One in-flight request across all services. Timeout is a watchdog, never a reward. */
 export function createAds(
-  units: Readonly<Record<string, string>>,
+  config: Units | AdsConfig,
   options: {
     driver?: AdDriver
     timeoutMs?: number
@@ -42,15 +46,28 @@ export function createAds(
     showFirst?: boolean
   } = {},
 ): RewardedAds {
-  const host: AdDriver = options.driver ?? driver
-  const unit = (key: string) =>
-    Object.prototype.hasOwnProperty.call(units, key) && typeof units[key] === 'string'
-      ? units[key].trim()
-      : ''
+  const explicit = configured(config)
+  const {
+    mode,
+    units,
+    mockOutcome = 'completed',
+  }: AdsConfig = explicit ? config : { mode: 'real', units: config }
+  // A blocked preview must never fall back to the real platform or an injected driver.
+  const host: AdDriver | undefined =
+    mode === 'mock' ? previewAd(mockOutcome) : mode === 'real' ? (options.driver ?? driver) : undefined
+  function unit(key: string) {
+    if (!units || !Object.prototype.hasOwnProperty.call(units, key) || typeof units[key] !== 'string')
+      return ''
+    return mode === 'mock' ? key.trim() : units[key].trim()
+  }
   let disposed = false
   let abort: (() => void) | undefined
   return {
-    isSupported: (key) => !disposed && host.supported() && (key === undefined || !!unit(key)),
+    isSupported: (key) =>
+      !disposed &&
+      !!host &&
+      host.supported() &&
+      (key === undefined ? !explicit || Object.keys(units ?? {}).some(unit) : !!unit(key)),
     showRewarded(placement, onShown) {
       const requestId = String(++sequence)
       const result = (status: RewardedStatus, code?: string): RewardedResult => ({
@@ -61,7 +78,7 @@ export function createAds(
       })
       if (disposed) return Promise.resolve(result('disposed'))
       const id = unit(placement)
-      if (!id || typeof id !== 'string') return Promise.resolve(result('unavailable'))
+      if (!host || !id) return Promise.resolve(result('unavailable'))
       const unlock = claimFullscreen()
       if (!unlock) return Promise.resolve(result('busy'))
       return new Promise((resolve) => {

@@ -88,8 +88,7 @@ export function recordRound() {
 }
 
 // Each function is independent. Export only the imports your game uses.
-import { createAds } from '../modules/ads/index'
-import { previewAd } from '../modules/preview/index'
+import { createAds, type AdsConfig } from '../modules/ads/index'
 import { createAnalytics } from '../modules/analytics/index'
 import { shareMenu } from '../modules/share/index'
 import { FrameRate, applyFrameRate } from '../modules/performance/index'
@@ -102,22 +101,25 @@ import { preload } from '../modules/asset/index'
 import type { createAudio } from '../modules/audio/index'
 import type { Prefab, AudioClip } from 'cc'
 
-export function initServices(unit: string, consent: boolean) {
+export function initServices(adConfig: AdsConfig | string, consent: boolean) {
   const track = createAnalytics({
     enabled: consent,
     events: { shown: 'video_shown' },
     common: { target: platform.target },
   })
-  // Use previewAd('noFill') to keep the entry visible and exercise the fallback on click.
-  const driver = previewAd('cancelled')
-  const ads = createAds({ hint: driver ? 'test' : unit }, { driver, showFirst: true })
+  // Keep the old single-ID example's preview behavior for existing callers.
+  const config: AdsConfig =
+    typeof adConfig === 'string'
+      ? { mode: previewBuild ? 'mock' : 'real', units: { hint: adConfig }, mockOutcome: 'cancelled' }
+      : adConfig
+  const ads = createAds(config, { showFirst: true })
   const board = createFriendRank(previewBuild ? 'test' : 'best', 'Best', { pageSize: 6, suffix: ' pts' })
   const off = shareMenu(() => ({ title: 'Play', query: 'source=menu' }), { timeline: true })
   return {
     board, // await board.show('friend'), board.page(1), or board.show('all') on Douyin
     submit: (best: number) => board.submitBest(Math.min(best, maxRankScore)),
     available: () => ads.isSupported('hint'),
-    request: () => ads.showRewarded('hint', () => track.track('shown')),
+    request: () => ads.showRewarded('hint', config.mode === 'real' ? () => track.track('shown') : undefined),
     dispose() {
       ads.dispose()
       off?.()

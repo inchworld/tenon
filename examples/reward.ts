@@ -1,4 +1,14 @@
-import type { RewardedAds, RewardedResult } from '../modules/ads/index'
+import { createAds, type AdsConfig, type RewardedAds, type RewardedResult } from '../modules/ads/index'
+
+// Game configuration. Use 'disabled' to hide the button, or 'real' with a platform ID to go live.
+export function setupBonus(config: AdsConfig, current: () => { eligible: boolean }, grant: () => void) {
+  const ads = createAds(config, { showFirst: true })
+  return {
+    available: () => current().eligible && ads.isSupported('bonus'),
+    click: rewardButton(ads, current, grant),
+    dispose: ads.dispose,
+  }
+}
 
 // Bind once. Keep the same round object until restart, and revoke eligibility on exit.
 export function rewardButton(ads: RewardedAds, current: () => { eligible: boolean }, grant: () => void) {

@@ -1,5 +1,20 @@
 # Tenon 更新记录
 
+## 1.0.0-rc.3
+
+### 激励视频
+
+- 用 `createAds({ mode, units })` 统一配置激励视频。`disabled` 关闭广告，`mock` 模拟观看，`real` 使用平台广告。横幅和插屏保持原有配置。
+- 在允许的预览环境中，`createAds({ mode: 'mock', units: { bonus: '' } })` 无需真实 ID 即可测试发奖。默认返回 `completed`，也可通过 `mockOutcome` 模拟取消、入口不可用或无填充。
+- 正式构建和无法识别的环境会拒绝模拟请求，返回 `unavailable`，不会转而请求真实广告。未声明的广告位也不可用。
+- [奖励按钮示例](examples/reward.ts) 演示按钮显隐、连点保护和切局后的资格检查。[服务初始化示例](examples/release.ts) 演示如何将模拟展示排除在真实广告统计之外。
+
+### 从 rc.2 升级
+
+1. 按 [README](README.md) 安装新标签并重新同步。原有 `createAds(units)`、`previewAd` 和已发布的 Creator UUID 保持兼容。存档格式不变。
+2. 本地开发按[三种模式说明](README.md#激励视频三种模式)使用 `--preview`。上线前选择 `real` 并填写对应平台的广告位 ID，或选择 `disabled`，去掉 `--preview` 后重新同步和检查。
+3. 仅在返回 `completed` 且当前局仍有领取资格时发奖。真实广告投放和宿主行为仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。
+
 ## 1.0.0-rc.2
 
 ### 存档

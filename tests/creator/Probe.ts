@@ -1,6 +1,6 @@
 import { _decorator, Component, director, instantiate, Prefab, Label, Node, AudioSource, AudioClip } from 'cc'
 import { createAssets, createUI, TenonView, createAds, platform, share, onForeground } from './tenon-api'
-import { bindViewport, deviceInfo, onEntry, fromSidebar } from './tenon-api'
+import { bindViewport, deviceInfo, onEntry, fromSidebar, previewBuild } from './tenon-api'
 import { settings } from './settings'
 import { rewardButton } from './reward'
 import { units } from './units'
@@ -12,7 +12,7 @@ let visits = 0
 export class Probe extends Component {
   private assets = createAssets()
   private ui = createUI()
-  private ads = createAds(units)
+  private ads = createAds({ mode: previewBuild ? 'mock' : 'real', units: { bonus: '', ...units } })
   private cleanup: (() => void)[] = []
   private round = { eligible: true }
   async start() {
@@ -66,12 +66,14 @@ export class Probe extends Component {
       () => this.round,
       () => {
         ad.string = 'Granted once'
+        console.log('BONUS_GRANTED')
       },
     )
     const ad = button(40, async () => {
       const release = audio.holdForAd()
       try {
         const result = await request()
+        console.log('BONUS_RESULT', result)
         if (this.isValid && result && result !== 'completed') ad.string = result
       } finally {
         release()

@@ -24,7 +24,8 @@
 - 每个用户和分区使用单独实例。`submitBest` 只按本实例已成功提交的值去重。跨重启的历史最高分由游戏提供，断网后下一局仍应重试最高分。接口要求 0 到 `maxRankScore` 之间的整数。若游戏允许更高分数，可只对上报值执行 `Math.min(best, maxRankScore)`，不要修改本地存档。
 - `onNewRecord(score, allowMetrics)` 和 `showFriends()` 默认共用一个单用户榜单。使用 `initServices` 时，把返回的 `board` 同时传给 `onNewRecord(score, allowMetrics, board)` 和 `showFriends(board)`。切换账号或赛季时换用对应实例，避免共用上报队列和最高分记录。
 - 在启动阶段用 `shareMenu(() => card, {timeline:true})` 设置微信朋友和朋友圈菜单或抖音分享菜单，保存返回的解绑函数。抖音主动分享支持 [模板、描述和邀请](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/open-capacity/retweet/share-param)。菜单注册不代表实际分享完成。
-- `createAds(units,{showFirst:true})` 从点击直接尝试展示，首次 show 拒绝后加载并重试一次。用 `isSupported(placement)` 同时检查广告位与宿主，`showRewarded(placement,onShown)` 的展示通知只用于统计。
+- 激励视频按[三种模式](../README.md#激励视频三种模式)配置。没有 ID 时，在允许的预览构建中用 `initServices({ mode: 'mock', units: { hint: '' } }, false)`，点击后 `request()` 默认返回完成。正式使用时切换到 `real` 并填入对应平台 ID，关闭时用 `disabled`。用 `available()` 控制按钮。示例只在真实模式记录展示统计。
+- `createAds(config,{showFirst:true})` 从点击直接尝试展示，首次 show 拒绝后加载并重试一次。用 `isSupported(placement)` 同时检查广告位与宿主，`showRewarded(placement,onShown)` 的展示通知只用于统计。
 
 ## 账号、统计和更新
 

@@ -115,6 +115,23 @@ test('A/B/E | independent npm Git installs, target switches, update, npm ci roll
     assert(!Object.keys(plan.files).some((key) => key.endsWith('.cjs')))
     assert.equal(plan.commit, first)
     assert.equal(plan.target, target)
+    execFileSync(
+      process.execPath,
+      [
+        '-e',
+        `
+      const assert = require('node:assert/strict')
+      global.location = { hostname:'localhost' }
+      global.wx = { getAccountInfoSync:()=>({miniProgram:{envVersion:'develop'}}) }
+      global.tt = { getEnvInfoSync:()=>({microapp:{envType:'development'}}) }
+      const { createAds } = require('./dist/tenon/ads/index.js')
+      const ads = createAds({ mode:'mock', units:{bonus:'real-id'} })
+      assert.equal(ads.isSupported('bonus'), false)
+      ads.showRewarded('bonus').then(r=>assert.equal(r.status,'unavailable'))
+    `,
+      ],
+      { cwd: a },
+    )
     for (const key of Object.keys(plan.files).filter((k) => k.endsWith('/driver.ts')))
       assert.equal(plan.files[key], digest(source + '/adapters/' + target + '/' + key))
     // Adapters can discover shared dependencies in a different order.
@@ -145,6 +162,11 @@ test('A/B/E | independent npm Git installs, target switches, update, npm ci roll
     live=false
     global.location.hostname='localhost'
     async function run(){
+      const bonus=createAds({mode:'mock',units:{bonus:''}})
+      assert(bonus.isSupported('bonus'))
+      assert.equal((await bonus.showRewarded('bonus')).status,'completed')
+      assert.equal((await bonus.showRewarded('typo')).status,'unavailable')
+      bonus.dispose()
       const {createCloudSave}=require('./dist/tenon/cloud/index.js')
       const db=createCloudSave({env:'live',collection:'saves'},Number.isInteger)
       await assert.rejects(db.read('level'),/disabled in preview/)

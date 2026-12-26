@@ -114,7 +114,7 @@ export const api = {
   pages: 'createPages, requireNode',
   asset: 'createAssets, preload',
   audio: 'createAudio, type Volumes',
-  ads: 'createAds, type RewardedAds, type RewardedResult',
+  ads: 'createAds, type AdMode, type AdsConfig, type RewardedAds, type RewardedResult',
   lifecycle: 'onForeground, onGameVisibility',
   platform: 'platform',
   ui: 'createUI, TenonView',

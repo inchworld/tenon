@@ -56,6 +56,8 @@
     "adapters/wechat/storage/driver.ts.meta": "704062e5-94ba-45a5-93a4-f2a1cf22d199",
     "adapters/wechat/update/driver.ts.meta": "829513ff-f32e-4b69-a7ae-7387051e3c18",
     "modules.meta": "e180e1e9-ee83-45dc-b915-c1d72787097a",
+    "modules/ad-driver.meta": "940ac88b-3885-4780-bb44-faa281ed4939",
+    "modules/ad-driver/index.ts.meta": "f84c94d5-161f-4d59-8d9f-3e6478f4a68b",
     "modules/ads.meta": "6af55a3b-4a07-4d1f-9e14-ad0a3171f89c",
     "modules/ads/index.ts.meta": "1ea75182-5a0d-4870-b533-fb7aee27d7d3",
     "modules/analytics.meta": "7efdd2c8-7470-40b2-a3a2-fa224423400f",

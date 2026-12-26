@@ -8,6 +8,8 @@ async function preview(directory, inspect) {
   assert(fs.existsSync(path.join(root, 'index.html')), 'Run npm run creator first')
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost')
+    if (url.pathname === '/favicon.ico' && !fs.existsSync(path.join(root, 'favicon.ico')))
+      return res.writeHead(204).end()
     const file = path.resolve(
       root,
       '.' + decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname),
@@ -67,7 +69,7 @@ async function preview(directory, inspect) {
     }
     const muted = 'TENON_STATE {"music":0.6,"effects":0.4,"muted":true}'
     await click(456, muted)
-    await page.mouse.click(670, 526, { delay: 130 })
+    await click(526, 'BONUS_RESULT unavailable')
     await click(666, 'TENON_READY web 3 First true')
     assert.equal(ready.at(-2), muted)
     await Promise.all([wait('TENON_READY web 2 Second true'), page.reload()])
@@ -169,8 +171,27 @@ async function preview(directory, inspect) {
   }
 }
 module.exports = { preview }
+async function verifyBuilds(directory) {
+  await preview(directory)
+  if (directory) return
+  const mobile = path.join(fs.readFileSync('.creator-test', 'utf8'), 'mobile/build/web')
+  await preview(mobile, async (page) => {
+    let grants = 0
+    page.on('console', (msg) => {
+      if (msg.text() === 'BONUS_GRANTED') grants++
+    })
+    for (const status of ['completed', 'unavailable']) {
+      await Promise.all([
+        page.waitForEvent('console', { predicate: (msg) => msg.text() === 'BONUS_RESULT ' + status }),
+        page.mouse.click(670, 538, { delay: 175 }),
+      ])
+    }
+    assert.equal(grants, 1)
+    console.log('Preview reward without ID granted once OK')
+  })
+}
 if (require.main === module)
-  preview(process.argv[2]).catch((e) => {
+  verifyBuilds(process.argv[2]).catch((e) => {
     console.error(e)
     process.exitCode = 1
   })
