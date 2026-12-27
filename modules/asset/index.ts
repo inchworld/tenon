@@ -54,8 +54,17 @@ export function createAssets(loader: Loader = load) {
       return { value, release }
     },
     dispose() {
+      if (disposed) return
       disposed = true
-      for (const release of live) release()
+      const errors = []
+      for (const release of live) {
+        try {
+          release()
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+      if (errors.length) throw errors[0]
     },
   }
 }

@@ -1,4 +1,5 @@
 import type { AudioClip, AudioSource } from 'cc'
+import { createScope } from '../core/index'
 import { onForeground } from '../lifecycle/index'
 type Channel = Pick<AudioSource, 'volume' | 'clip' | 'loop' | 'play' | 'pause' | 'stop'>
 export interface Volumes {
@@ -18,24 +19,25 @@ export function createAudio(
   subscribe = onForeground,
 ) {
   if (music === effects) throw Error('Use separate audio sources')
+  const scope = createScope()
   let muted = initial.muted ?? false,
     m = volume(initial.music ?? 1),
     s = volume(initial.effects ?? 1)
   let gain = 1
   let foreground = true,
     paused = false,
-    ads = 0,
-    disposed = false
+    ads = 0
   let wanted = false,
     playing = false,
     effect = false
-  const audible = () => !disposed && foreground && !paused && !ads && !muted
+  const audible = () => !scope.disposed && foreground && !paused && !ads && !muted
   function stopEffect() {
-    if (effect) effects.stop()
+    if (!effect) return
     effect = false
+    effects.stop()
   }
   function update() {
-    if (disposed) return
+    if (scope.disposed) return
     const musicLevel = muted ? 0 : m * gain
     const effectLevel = muted ? 0 : s
     if (music.volume !== musicLevel) music.volume = musicLevel
@@ -48,14 +50,24 @@ export function createAudio(
       playing = next
     }
   }
-  const off = subscribe((shown) => {
-    foreground = shown
-    update()
-  })
-  update()
   function stopMusic() {
-    if (wanted) music.stop()
+    if (!wanted) return
     playing = wanted = false
+    music.stop()
+  }
+  scope.own(stopEffect)
+  scope.own(stopMusic)
+  try {
+    scope.own(
+      subscribe((shown) => {
+        foreground = shown
+        update()
+      }),
+    )
+    update()
+  } catch (error) {
+    scope.dispose()
+    throw error
   }
   return {
     get settings(): Volumes {
@@ -91,7 +103,7 @@ export function createAudio(
       }
     },
     playMusic(clip: AudioClip) {
-      if (disposed) return
+      if (scope.disposed) return
       stopMusic()
       music.clip = clip
       music.loop = true
@@ -102,7 +114,7 @@ export function createAudio(
     /** Relative to user volume. Pass dt * speed for gradual changes. */
     duck(ratio: number, blend = 1) {
       const delta = (volume(ratio) - gain) * volume(blend)
-      if (disposed || delta === 0) return
+      if (scope.disposed || delta === 0) return
       gain += delta
       if (Math.abs(ratio - gain) < 1e-6) gain = ratio
       if (!muted && m) music.volume = m * gain
@@ -123,11 +135,9 @@ export function createAudio(
     },
     stopEffect,
     dispose() {
-      if (disposed) return
-      disposed = true
-      off()
-      stopMusic()
-      stopEffect()
+      if (scope.disposed) return
+      const errors = scope.dispose()
+      if (errors.length) throw errors[0]
     },
   }
 }
