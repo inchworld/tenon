@@ -179,6 +179,41 @@ test('viewport | a synchronous resize during layout is immediate even at the sam
   s.off()
 })
 
+for (const stage of ['frame', 'measure', 'scale', 'position', 'layout']) {
+  test('viewport | unchanged resize feedback from ' + stage + ' settles without recursive layout', () => {
+    const s = screen()
+    let signals = 0
+    s.hooks[stage] = () => {
+      if (++signals < 100) s.events.get('canvas-resize')()
+    }
+    s.size.width = 200
+    s.events.get('resize')()
+    assert.equal(s.layouts.at(-1).width, 200)
+    s.run(0)
+    assert.equal(s.timers.size, 0)
+    assert.equal(s.layouts.length, 3)
+    assert(signals <= 4)
+    s.off()
+  })
+}
+
+test('viewport | alternating layout feedback cannot perpetually renew the zero-delay check', () => {
+  const s = screen()
+  s.hooks.layout = () => {
+    s.size.width = s.size.width === 320 ? 640 : 320
+    s.events.get('canvas-resize')()
+  }
+  s.events.get('resize')()
+  s.run(0)
+  assert.equal(s.timers.size, 0)
+  delete s.hooks.layout
+  s.size.width = 480
+  s.events.get('resize')()
+  assert.equal(s.layouts.at(-1).width, 480)
+  s.run(0)
+  s.off()
+})
+
 for (const stage of ['frame', 'measure', 'before', 'scale', 'position', 'layout']) {
   test('viewport | a resize during ' + stage + ' owns the latest transform and only retry', () => {
     const s = screen()

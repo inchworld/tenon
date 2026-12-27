@@ -3,6 +3,66 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const fs = require('node:fs')
 const http = require('node:http')
+
+async function checkMask(page) {
+  const probe = await page.evaluateHandle(async () => {
+    const { TenonView } = await System.import('chunks:///_virtual/tenon-api.ts')
+    const { Node, UITransform, director, view } = await System.import('cc')
+    const parent = director.getScene().getComponentInChildren(TenonView).node.parent
+    function child(owner) {
+      const node = new Node()
+      node.layer = owner.layer
+      owner.addChild(node)
+      return node
+    }
+    const layer = child(parent)
+    const size = layer.addComponent(UITransform)
+    size.setContentSize(320, 640)
+    const button = child(layer)
+    button.addComponent(UITransform).setContentSize(640, 320)
+    let taps = 0
+    button.on(Node.EventType.TOUCH_END, () => taps++)
+    const panel = new Node().addComponent(TenonView).panel({ popup: layer })
+    const hide = panel.show('popup', true)
+    size.setContentSize(640, 320)
+    const { x, y } = layer.worldPosition
+    const canvas = document.querySelector('canvas').getBoundingClientRect()
+    const { width, height } = view.getVisibleSize()
+    const points = [
+      [0, 0],
+      [-240, -100],
+      [-240, 100],
+      [240, -100],
+      [240, 100],
+    ].map(([dx, dy]) => [
+      canvas.left + ((x + dx) * canvas.width) / width,
+      canvas.top + (1 - (y + dy) / height) * canvas.height,
+    ])
+    return {
+      points,
+      taps: () => taps,
+      hide,
+      cleared: () => !layer.getChildByName('Tenon input mask'),
+      dispose: () => layer.destroy(),
+    }
+  })
+  try {
+    const points = await probe.evaluate((p) => p.points)
+    for (const masked of [true, false]) {
+      if (!masked) {
+        await probe.evaluate((p) => p.hide())
+        await page.waitForFunction((p) => p.cleared(), probe)
+      }
+      for (const [x, y] of points) await page.mouse.click(x, y, { delay: 80 })
+      assert.equal(await probe.evaluate((p) => p.taps()), masked ? 0 : points.length)
+    }
+    console.log('Resized input mask blocked center and corners until hidden')
+  } finally {
+    await probe.evaluate((p) => p.dispose())
+    await probe.dispose()
+  }
+}
+
 async function preview(directory, inspect) {
   const root = path.resolve(directory ?? path.join(fs.readFileSync('.creator-test', 'utf8'), 'web/build/web'))
   assert(fs.existsSync(path.join(root, 'index.html')), 'Run npm run creator first')
@@ -68,6 +128,7 @@ async function preview(directory, inspect) {
       await Promise.all([wait(result), page.mouse.click(670, y, { delay: 175 })])
     }
     const muted = 'TENON_STATE {"music":0.6,"effects":0.4,"muted":true}'
+    await checkMask(page)
     await click(456, muted)
     await click(526, 'BONUS_RESULT unavailable')
     await click(666, 'TENON_READY web 3 First true')

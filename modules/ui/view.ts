@@ -1,4 +1,5 @@
 import { _decorator, BlockInputEvents, Component, Node, UITransform } from 'cc'
+import { createScope } from '../core/index'
 import type { Panel } from './index'
 
 /** Optional Prefab component. Layers are game-owned full-size UI nodes. */
@@ -10,18 +11,31 @@ export class TenonView extends Component {
       show(layer, masked) {
         const parent = layers[layer]
         if (!parent?.isValid) throw Error('Missing UI layer ' + layer)
-        let mask: Node | undefined
+        const scope = createScope()
         const hide = () => {
-          if (mask?.isValid) mask.destroy()
-          mask = undefined
+          const errors = scope.dispose()
+          if (errors.length) throw errors[0]
         }
         try {
           if (masked) {
             const size = parent.getComponent(UITransform)
             if (!size) throw Error('Layer needs UITransform: ' + layer)
-            mask = new Node('Tenon input mask')
+            const mask = new Node('Tenon input mask')
+            scope.own(() => {
+              if (mask.isValid) mask.destroy()
+            })
             mask.layer = parent.layer
-            mask.addComponent(UITransform).setContentSize(size.contentSize)
+            const transform = mask.addComponent(UITransform)
+            const fit = () => {
+              if (scope.disposed || !mask.isValid) return
+              transform.setContentSize(size.contentSize)
+              transform.setAnchorPoint(size.anchorPoint)
+            }
+            for (const event of [Node.EventType.SIZE_CHANGED, Node.EventType.ANCHOR_CHANGED]) {
+              scope.own(() => parent.off(event, fit))
+              parent.on(event, fit)
+            }
+            fit()
             mask.addComponent(BlockInputEvents)
             parent.addChild(mask)
           }

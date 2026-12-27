@@ -84,7 +84,16 @@ function dimensions() {
   const { width, height } = view.getVisibleSize()
   return { frameWidth, frameHeight, width, height }
 }
-function measure(design: Design, size: ReturnType<typeof dimensions>) {
+type Dimensions = ReturnType<typeof dimensions>
+function sameSize(a: Dimensions, b: Dimensions) {
+  return (
+    a.frameWidth === b.frameWidth &&
+    a.frameHeight === b.frameHeight &&
+    a.width === b.width &&
+    a.height === b.height
+  )
+}
+function measure(design: Design, size: Dimensions) {
   let area: Area | undefined
   try {
     area = sys.getSafeAreaRect(false)
@@ -110,64 +119,89 @@ export function bindViewport(
     previous: Surface | undefined
   const scope = createScope()
   let cancel = () => {}
-  let revision = 0
-  let burst: ReturnType<typeof dimensions> | undefined
+  let burst: Dimensions | undefined
+  let fitting = false,
+    requested = false
   const resize = () => refresh(true)
   const show = () => refresh(false)
-  function refresh(resizing: boolean) {
-    if (scope.disposed) return
-    const start = revision
-    const initial = dimensions()
-    if (start !== revision || scope.disposed) return
-    // Both resize sources can fire together. The scheduled zero-delay pass will
-    // read fresh insets even when the frame and visible size stay unchanged.
-    if (
-      resizing &&
-      burst &&
-      initial.frameWidth === burst.frameWidth &&
-      initial.frameHeight === burst.frameHeight &&
-      initial.width === burst.width &&
-      initial.height === burst.height
-    )
-      return
-    // A transform or layout callback can synchronously trigger another resize.
-    const ticket = ++revision
-    const current = () => ticket === revision && !scope.disposed
-    cancel()
-    function fit(step: number) {
-      if (!current()) return
-      burst = undefined
-      const size = step ? dimensions() : initial
-      if (!current()) return
-      const v = measure(design, size)
-      if (!current()) return
-      if (v) {
-        if (beforeChange) {
-          const changed =
-            previous &&
-            (size.frameWidth !== frameWidth ||
-              size.frameHeight !== frameHeight ||
-              Math.abs(previous.x - v.x) > 0.01 ||
-              Math.abs(previous.y - v.y) > 0.01 ||
-              Math.abs(previous.scale - v.scale) > 0.0001)
-          previous = v
-          frameWidth = size.frameWidth
-          frameHeight = size.frameHeight
-          if (changed) beforeChange()
-          if (!current()) return
-        }
-        root.setScale(v.scale, v.scale, 1)
-        if (!current()) return
-        root.setPosition(v.x, v.y, root.position.z)
-        if (!current()) return
-        layout?.(v)
-      }
-      if (current() && step < 3 && (!step || !v || v.pending)) {
-        cancel = scope.after([0, 150, 500][step], () => fit(step + 1))
-        if (resizing && !step) burst = initial
-      }
+  function apply(size: Dimensions, v: Surface | null, current: () => boolean) {
+    if (!current()) return false
+    if (!v) return true
+    if (beforeChange) {
+      const changed =
+        previous &&
+        (size.frameWidth !== frameWidth ||
+          size.frameHeight !== frameHeight ||
+          Math.abs(previous.x - v.x) > 0.01 ||
+          Math.abs(previous.y - v.y) > 0.01 ||
+          Math.abs(previous.scale - v.scale) > 0.0001)
+      previous = v
+      frameWidth = size.frameWidth
+      frameHeight = size.frameHeight
+      if (changed) beforeChange()
+      if (!current()) return false
     }
-    fit(0)
+    root.setScale(v.scale, v.scale, 1)
+    if (!current()) return false
+    root.setPosition(v.x, v.y, root.position.z)
+    if (!current()) return false
+    layout?.(v)
+    return current()
+  }
+  function refresh(resizing: boolean, step = 0, corrected = false) {
+    if (scope.disposed) return
+    if (fitting) {
+      requested = true
+      return
+    }
+    fitting = true
+    requested = false
+    try {
+      let size = dimensions()
+      // The existing zero-delay pass will recheck the insets of paired notifications.
+      if (scope.disposed || (resizing && !requested && burst && sameSize(size, burst))) return
+      cancel()
+      burst = undefined
+      let v = measure(design, size)
+      // A layout or transform can itself emit a resize. Recheck before writing
+      // anything else, without re-entering the same layout on unchanged geometry.
+      function current() {
+        if (scope.disposed || !requested) return !scope.disposed
+        const next = dimensions()
+        if (scope.disposed) return false
+        const fresh = measure(design, next)
+        requested = false
+        if (scope.disposed) return false
+        if (
+          sameSize(size, next) &&
+          v?.left === fresh?.left &&
+          v?.right === fresh?.right &&
+          v?.top === fresh?.top &&
+          v?.bottom === fresh?.bottom &&
+          v?.pending === fresh?.pending
+        )
+          return true
+        size = next
+        v = fresh
+        return false
+      }
+      if (!apply(size, v, current) && !scope.disposed) {
+        // Correct immediately, but restart the retry sequence only once per
+        // external event. A layout that toggles its own size must also settle.
+        if (!corrected) {
+          corrected = true
+          step = 0
+          resizing = true
+        }
+        apply(size, v, () => !scope.disposed)
+      }
+      if (!scope.disposed && step < 3 && (!step || !v || v.pending)) {
+        cancel = scope.after([0, 150, 500][step], () => refresh(false, step + 1, corrected))
+        if (resizing && !step) burst = size
+      }
+    } finally {
+      fitting = false
+    }
   }
   try {
     scope.own(onWindowResize(resize))

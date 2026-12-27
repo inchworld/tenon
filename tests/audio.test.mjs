@@ -162,3 +162,30 @@ test('audio | disposing during playback prevents late starts and stops both acti
   fresh.audio.playEffect('new')
   assert(!fresh.music.playing && !fresh.effects.playing)
 })
+
+test('audio | clip and loop setters cannot restart playback after disposal or replacement', () => {
+  for (const key of ['clip', 'loop']) {
+    for (const which of ['music', 'effects']) {
+      for (const replace of [false, true]) {
+        const { audio, music, effects } = setup()
+        const source = which === 'music' ? music : effects
+        const play = which === 'music' ? audio.playMusic : audio.playEffect
+        Object.defineProperty(source, key, {
+          configurable: true,
+          set(value) {
+            delete source[key]
+            source[key] = value
+            if (replace) play('new')
+            else audio.dispose()
+          },
+        })
+        play('old')
+        assert.equal(source.plays, replace ? 2 : 1)
+        assert.equal(source.playing, replace)
+        if (replace) assert.equal(source.clip, 'new')
+        audio.dispose()
+        assert(!source.playing)
+      }
+    }
+  }
+})

@@ -149,7 +149,9 @@ export function createAudio(
       stopMusic()
       if (scope.disposed || revision !== musicRevision) return
       music.clip = clip
+      if (scope.disposed || revision !== musicRevision) return
       music.loop = true
+      if (scope.disposed || revision !== musicRevision) return
       wanted = true
       update()
     },
@@ -174,7 +176,9 @@ export function createAudio(
       stopEffect()
       if (!audible() || revision !== effectRevision) return
       effects.clip = clip
+      if (!audible() || revision !== effectRevision) return
       effects.loop = false
+      if (!audible() || revision !== effectRevision) return
       effect = true
       effects.play()
     },
