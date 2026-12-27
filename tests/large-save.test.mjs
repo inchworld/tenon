@@ -263,6 +263,82 @@ test('large save | only the original writer can resume its first verified candid
   }
 })
 
+test('large save | a failed first candidate readback can be retried only by its writer', async () => {
+  for (const method of ['write', 'writeAsync']) {
+    for (const change of ['none', 'newer', 'active', 'backup', 'draft', 'legacy', 'legacy key', 'version']) {
+      const db = memory()
+      db.set('old', '4')
+      const format = { ...schema, legacy: { key: 'old', decode: Number } }
+      let fail = true
+      const slot = open(
+        {
+          ...db,
+          get(k) {
+            const value = db.get(k)
+            if (fail && k === key + ':candidate' && value !== null) {
+              fail = false
+              throw Error('candidate readback')
+            }
+            return value
+          },
+        },
+        format,
+      )
+      await assert.rejects(async () => slot[method](5, pause), /candidate readback/)
+      assert.equal(db.get(key), null)
+      assert.equal(db.get(key + ':candidate'), row(5))
+      assert.throws(() => open(db, format).write(5), /interrupted/)
+      if (change === 'none' || change === 'newer') {
+        const value = change === 'newer' ? 6 : 5
+        await slot[method](value, pause)
+        assert.equal(open(db, format).read().value, value)
+        assert.equal(db.get(key + ':candidate'), null)
+        assert.equal(db.get('old'), '4')
+        continue
+      }
+      if (change === 'active') db.set(key, row(5))
+      if (change === 'backup') db.set(key + ':backup', row(4))
+      if (change === 'draft') db.set(key + ':candidate', row(6))
+      if (change === 'legacy') db.set('old', '7')
+      if (change === 'legacy key') {
+        db.set('other', '4')
+        format.legacy.key = 'other'
+      }
+      if (change === 'version') format.version++
+      const before = [...db.map]
+      await assert.rejects(async () => slot[method](6, pause), /changed|interrupted|future/)
+      assert.deepEqual([...db.map], before)
+    }
+  }
+})
+
+test('large save | a draft never becomes owned if the first set did not succeed', () => {
+  for (const failure of ['throw', 'no-op']) {
+    const db = memory()
+    let fail = true
+    const slot = open({
+      ...db,
+      set(k, v) {
+        if (fail) {
+          fail = false
+          if (failure === 'throw') throw Error('set failed')
+          return
+        }
+        db.set(k, v)
+      },
+    })
+    assert.throws(() => slot.write(5), /failed/)
+    if (failure === 'throw') {
+      db.set(key + ':candidate', row(5))
+      assert.throws(() => slot.write(6), /interrupted/)
+      assert.equal(db.get(key), null)
+    } else {
+      slot.write(6)
+      assert.equal(slot.read().value, 6)
+    }
+  }
+})
+
 test('large save | interrupted legacy reads can only resume the same decoded import', () => {
   for (const source of ['same', 'changed', 'different write']) {
     const db = memory()

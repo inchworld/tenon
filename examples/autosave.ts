@@ -30,8 +30,7 @@ export async function openProgress(
     cloud: env ? { mode: 'database', env, collection: 'saves' } : undefined,
     onError,
   })
-  await save.load()
-  return {
+  const progress = {
     save,
     setSound(sound: boolean) {
       save.update({ sound })
@@ -53,4 +52,16 @@ export async function openProgress(
     },
     dispose: save.dispose,
   }
+  async function load() {
+    try {
+      await save.load()
+      return progress
+    } catch (cause) {
+      // Let the loading screen retry the original writer after local storage recovers.
+      if (save.dirty) throw Object.assign(Error('Could not store restored progress'), { cause, retry: load })
+      save.dispose()
+      throw cause
+    }
+  }
+  return load()
 }

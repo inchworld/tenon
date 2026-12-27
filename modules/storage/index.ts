@@ -63,8 +63,8 @@ export function createStorage(gameId: string, store: Store = driver) {
     let verifiedActive: string | null = null
     let checkedBackup: string | null = null
     let cacheVersion = schema.version
-    // Only this live writer can identify the verified bytes of a failed first commit.
-    let first: { raw: string; legacy: string | null; legacyKey?: string } | undefined
+    // Only this writer can recheck a first candidate after a failed readback.
+    let first: { raw: string; legacy: string | null; legacyKey?: string; publishing: boolean } | undefined
     let queued: { snapshot: () => T } | undefined
     let inFlight: symbol | undefined
     function inspect() {
@@ -82,7 +82,8 @@ export function createStorage(gameId: string, store: Store = driver) {
           : null
       if (first) {
         // The active set may have succeeded even when its readback threw.
-        if (active === first.raw && previous === null && draft === first.raw) first = undefined
+        if (first.publishing && active === first.raw && previous === null && draft === first.raw)
+          first = undefined
         else if (
           active !== null ||
           previous !== null ||
@@ -126,9 +127,15 @@ export function createStorage(gameId: string, store: Store = driver) {
         throw Error(key + ': interrupted first write, inspect candidate')
       return null
     }
-    function verified(k: string, raw: string) {
+    function verified(k: string, raw: string, initial?: Records) {
       store.set(k, raw)
-      if (store.get(k) !== raw) throw Error(k + ': write verification failed')
+      // A thrown get leaves the outcome unknown. A definite mismatch grants no ownership.
+      const prior = first
+      if (initial) first = { raw, legacy: initial.legacy, legacyKey: schema.legacy?.key, publishing: false }
+      if (store.get(k) !== raw) {
+        if (initial) first = prior
+        throw Error(k + ': write verification failed')
+      }
     }
     type Previous = { raw: string; recovered: boolean } | null
     const encode = (value: T) => JSON.stringify({ version: schema.version, value })
@@ -142,11 +149,11 @@ export function createStorage(gameId: string, store: Store = driver) {
       if (old?.raw === raw && !old.recovered && state.draft === null) return
       validate(raw)
       yield
-      if (old || state.draft !== raw) verified(pending, raw)
+      if (old || state.draft !== raw) verified(pending, raw, old ? undefined : state)
       state.draft = raw
       // A pristine slot has no committed fallback. Never suspend it with only a candidate.
       if (old) yield
-      else first = { raw, legacy: state.legacy, legacyKey: schema.legacy?.key }
+      else if (first) first.publishing = true
       if (old && !old.recovered) {
         verified(backup, old.raw)
         state.previous = checkedBackup = old.raw

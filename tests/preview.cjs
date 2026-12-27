@@ -162,6 +162,41 @@ async function preview(directory, inspect) {
     })
     assert.deepEqual(progress, { level: 3 })
     console.log('Simple autosave and reopen OK')
+    const retried = await page.evaluate(async () => {
+      const { createGameSave, rawStore } = await System.import('chunks:///_virtual/tenon-api.ts')
+      const options = { gameId: 'browser-retry', defaults: { level: 1 } }
+      let fail = true
+      const writer = createGameSave({
+        ...options,
+        store: {
+          ...rawStore,
+          get(key) {
+            const value = rawStore.get(key)
+            if (fail && value && key.endsWith(':candidate')) {
+              fail = false
+              throw Error('candidate readback')
+            }
+            return value
+          },
+        },
+      })
+      await writer.load()
+      writer.update({ level: 7 })
+      try {
+        writer.flush()
+        throw Error('Expected the first verification to fail')
+      } catch (error) {
+        if (error.message !== 'candidate readback' || !writer.dirty) throw error
+      }
+      writer.flush()
+      writer.dispose()
+      const reopened = createGameSave(options)
+      const data = await reopened.load()
+      reopened.dispose()
+      return data
+    })
+    assert.deepEqual(retried, { level: 7 })
+    console.log('First candidate readback retry and reopen OK')
     assert.deepEqual(errors, [])
     console.log('Scene and Prefab OK')
   } finally {
