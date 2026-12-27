@@ -30,11 +30,34 @@ export function createAudio(
   let wanted = false,
     playing = false,
     effect = false
+  // Source methods can synchronously switch clips. An older failure may only
+  // restore its own state so a later stop or dispose can retry.
+  let musicRevision = 0,
+    effectRevision = 0
   const audible = () => !scope.disposed && foreground && !paused && !ads && !muted
   function stopEffect() {
     if (!effect) return
+    const revision = effectRevision
     effect = false
-    effects.stop()
+    try {
+      effects.stop()
+    } catch (error) {
+      if (!scope.disposed && revision === effectRevision) effect = true
+      throw error
+    }
+  }
+  function syncMusic() {
+    const next = audible() && wanted
+    if (next === playing) return
+    const revision = musicRevision
+    playing = next
+    try {
+      if (next) music.play()
+      else music.pause()
+    } catch (error) {
+      if (wanted && revision === musicRevision) playing = !next
+      throw error
+    }
   }
   function update() {
     if (scope.disposed) return
@@ -42,18 +65,26 @@ export function createAudio(
     const effectLevel = muted ? 0 : s
     if (music.volume !== musicLevel) music.volume = musicLevel
     if (effects.volume !== effectLevel) effects.volume = effectLevel
-    const next = audible() && wanted
-    if (!audible()) stopEffect()
-    if (next !== playing) {
-      if (next) music.play()
-      else music.pause()
-      playing = next
+    try {
+      if (!audible()) stopEffect()
+    } finally {
+      syncMusic()
     }
   }
   function stopMusic() {
     if (!wanted) return
+    const revision = musicRevision,
+      wasPlaying = playing
     playing = wanted = false
-    music.stop()
+    try {
+      music.stop()
+    } catch (error) {
+      if (!scope.disposed && revision === musicRevision) {
+        wanted = true
+        playing = wasPlaying
+      }
+      throw error
+    }
   }
   scope.own(stopEffect)
   scope.own(stopMusic)
@@ -92,7 +123,17 @@ export function createAudio(
     /** Release in finally around an ad request. Holds nest. */
     holdForAd() {
       ads++
-      update()
+      try {
+        update()
+      } catch (error) {
+        ads--
+        try {
+          syncMusic()
+        } catch {
+          // Report the original acquisition failure even if playback cannot resume.
+        }
+        throw error
+      }
       let held = true
       return () => {
         if (held) {
@@ -104,7 +145,9 @@ export function createAudio(
     },
     playMusic(clip: AudioClip) {
       if (scope.disposed) return
+      const revision = ++musicRevision
       stopMusic()
+      if (scope.disposed || revision !== musicRevision) return
       music.clip = clip
       music.loop = true
       wanted = true
@@ -127,11 +170,13 @@ export function createAudio(
     },
     playEffect(clip: AudioClip) {
       if (!audible()) return
+      const revision = ++effectRevision
       stopEffect()
+      if (!audible() || revision !== effectRevision) return
       effects.clip = clip
       effects.loop = false
-      effects.play()
       effect = true
+      effects.play()
     },
     stopEffect,
     dispose() {

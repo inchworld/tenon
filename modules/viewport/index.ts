@@ -77,6 +77,9 @@ export function edgeOffset(extra: number, limit: number) {
   return Math.min(Math.max(0, limit), Math.max(0, extra - 60) * 0.3)
 }
 export function safeViewport(design: Design) {
+  return measure(design, view.getFrameSize())
+}
+function measure(design: Design, frame: { width: number; height: number }) {
   const { width, height } = view.getVisibleSize()
   let area: Area | undefined
   try {
@@ -84,7 +87,6 @@ export function safeViewport(design: Design) {
   } catch {
     /* No native safe area. */
   }
-  const frame = view.getFrameSize()
   const host = deviceInfo()
   return fitSurface(design, width, height, area, {
     ...host,
@@ -104,14 +106,19 @@ export function bindViewport(
     previous: Surface | undefined
   const scope = createScope()
   let cancel = () => {}
+  let revision = 0
   function refresh() {
+    // A transform or layout callback can synchronously trigger another resize.
+    const ticket = ++revision
+    const current = () => ticket === revision && !scope.disposed
     cancel()
     function fit(step: number) {
-      if (scope.disposed) return
-      const v = safeViewport(design)
+      if (!current()) return
+      const frame = view.getFrameSize()
+      const v = measure(design, frame)
+      if (!current()) return
       if (v) {
         if (beforeChange) {
-          const frame = view.getFrameSize()
           const changed =
             previous &&
             (frame.width !== frameWidth ||
@@ -123,13 +130,15 @@ export function bindViewport(
           frameWidth = frame.width
           frameHeight = frame.height
           if (changed) beforeChange()
-          if (scope.disposed) return
+          if (!current()) return
         }
         root.setScale(v.scale, v.scale, 1)
+        if (!current()) return
         root.setPosition(v.x, v.y, root.position.z)
+        if (!current()) return
         layout?.(v)
       }
-      if (!scope.disposed && step < 3 && (!step || !v || v.pending))
+      if (current() && step < 3 && (!step || !v || v.pending))
         cancel = scope.after([0, 150, 500][step], () => fit(step + 1))
     }
     fit(0)
