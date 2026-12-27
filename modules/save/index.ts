@@ -42,6 +42,19 @@ function primitivePatch(patch: object) {
     )
   )
 }
+function applyPatch<T extends object>(current: T, delta: Partial<T>, custom: boolean): T {
+  // Root serialization needs the merged object. Custom validators need a detached snapshot.
+  if (custom || typeof (delta as { toJSON?: unknown }).toJSON === 'function')
+    return copy({ ...current, ...delta })
+  if (primitivePatch(delta)) return { ...current, ...delta }
+  // Untouched branches are private JSON. Normalize only the replacement fields, keeping
+  // the field names seen by nested toJSON hooks and removing keys omitted by JSON.
+  const fields = copy(delta)
+  const data = { ...current, ...fields }
+  for (const key of Object.keys(delta))
+    if (!Object.prototype.hasOwnProperty.call(fields, key)) delete data[key as keyof T]
+  return data
+}
 // A spread from an older config can leave both transports' fields on a typed object.
 // Select once, before constructing either the local namespace or the remote client.
 function cloudConfig(input: GameSaveOptions<object>['cloud']): CloudConfig | DatabaseConfig | undefined {
@@ -219,8 +232,7 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
     if (writing === 'restore') throw Error('Save restore in progress')
     // Evaluate getters once. Only the default validator may share untouched, private branches.
     const delta = { ...patch }
-    const merged = { ...state.data, ...delta }
-    const data = !options.valid && primitivePatch(delta) ? merged : copy(merged)
+    const data = applyPatch(state.data, delta, !!options.valid)
     if (!valid(data)) throw Error('Invalid save update')
     if (same(state.data, data)) return
     state = { ...state, data, pending: !!remote }

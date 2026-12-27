@@ -14,8 +14,8 @@ function at(node, message) {
   const pos = file.getLineAndCharacterOfPosition(node.getStart())
   throw Error(file.fileName + ':' + (pos.line + 1) + ':' + (pos.character + 1) + ' ' + message)
 }
-function parse(path) {
-  const file = ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest, true)
+function parse(path, digests) {
+  const file = ts.createSourceFile(path, read(path, digests), ts.ScriptTarget.Latest, true)
   const d = file.parseDiagnostics[0]
   if (d) at(ts.getTokenAtPosition(file, d.start), ts.flattenDiagnosticMessageText(d.messageText, ' '))
   return file
@@ -95,7 +95,9 @@ export function inspectGame(file, exported) {
 }
 
 export function graph(target, preview = false) {
-  const entry = parse(api)
+  // Bind this plan to the exact bytes inspected, including any UTF-8 BOM.
+  const digests = new Map()
+  const entry = parse(api, digests)
   const outputs = new Map()
   const parsed = new Map([['/' + api, entry]])
   const visiting = [],
@@ -156,7 +158,7 @@ export function graph(target, preview = false) {
       }
       put(dest, file)
       put(dest + '.meta', original + '.meta')
-      const ast = parse(file)
+      const ast = parse(file, digests)
       parsed.set('/assets/tenon/' + dest, ast)
       inspect(ast, privateFile ? 'adapter' : 'module', target, (ref, token) => {
         if (ref === 'cc') return
@@ -233,5 +235,5 @@ export function graph(target, preview = false) {
     expect(!names.has(key.toLowerCase()), key + ': case conflict')
     names.add(key.toLowerCase())
   }
-  return { files: outputs, exported, scriptMetas }
+  return { files: outputs, exported, scriptMetas, digests }
 }

@@ -330,6 +330,76 @@ test('simple save | primitive changes skip repeated full JSON snapshots and pres
   save.dispose()
 })
 
+test('simple save | object and array edits leave unrelated JSON out of the update path', async () => {
+  const store = memory(),
+    timer = clock(),
+    encoded = []
+  const json = {
+    parse: JSON.parse,
+    stringify(value) {
+      const raw = JSON.stringify(value)
+      encoded.push(raw.length)
+      return raw
+    },
+  }
+  const defaults = { big: { text: 'x'.repeat(32768) }, pos: { x: 0 }, flags: [] }
+  const open = () =>
+    runtime('web', { JSON: json })('save').createGameSave({ gameId: 'test', defaults, store, clock: timer })
+  const save = open()
+  await save.load()
+  encoded.length = 0
+  for (let x = 1; x <= 100; x++) {
+    const pos = { x }
+    const flags = [true, { x }]
+    save.update({ pos, flags })
+    pos.x = flags[1].x = -1
+  }
+  assert(encoded.every((n) => n < 100))
+  assert.equal(timer.tasks.size, 1)
+  assert.equal(store.map.size, 0)
+  const expected = { ...defaults, pos: { x: 100 }, flags: [true, { x: 100 }] }
+  assert.deepEqual(save.data, expected)
+  save.flush()
+  save.update({ pos: { x: 100 }, flags: [true, { x: 100 }] })
+  assert.equal(save.dirty, false)
+  save.dispose()
+  const reopened = open()
+  assert.deepEqual(await reopened.load(), expected)
+  reopened.dispose()
+})
+
+test('simple save | partial normalization preserves JSON semantics, root hooks and invalid updates', async () => {
+  const defaults = { n: 1, list: [1] }
+  const save = use.createGameSave({ gameId: 'test', defaults, store: memory(), clock: clock() })
+  await save.load()
+  let calls = 0
+  save.update({
+    get list() {
+      calls++
+      return [undefined, -0, Infinity, { toJSON: (key) => key }]
+    },
+    nested: { toJSON: (key) => key },
+    optional: { x: 1 },
+    ['__proto__']: { owned: true },
+  })
+  assert.equal(calls, 1)
+  save.update({ optional: undefined, nested: () => 0, [Symbol()]: 1 })
+  const expected = { n: 1, list: [null, 0, null, '3'], ['__proto__']: { owned: true } }
+  assert.deepEqual(save.data, expected)
+  const cycle = {}
+  cycle.self = cycle
+  assert.throws(() => save.update({ list: cycle }), TypeError)
+  assert.throws(() => save.update({ n: undefined, list: [] }), /Invalid/)
+  assert.deepEqual(save.data, expected)
+  save.update({
+    toJSON() {
+      return { n: this.n + 1, list: this.list }
+    },
+  })
+  assert.deepEqual(save.data, { n: 2, list: expected.list })
+  save.dispose()
+})
+
 test('simple save | get reads only own fields and copies only the selected branch', async () => {
   const serialized = []
   const json = {

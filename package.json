@@ -1,6 +1,6 @@
 {
   "name": "@inchworld/tenon",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Modular Cocos Creator 3.8 runtime and Git project sync",
   "license": "MIT",
   "repository": "github:inchworld/tenon",
@@ -27,6 +27,7 @@
     "bench:save": "node tests/bench-save.mjs",
     "bench:parts": "node tests/bench-parts.mjs",
     "bench:progress": "node tests/bench-progress.mjs",
+    "bench:incremental": "node tests/bench-incremental.mjs",
     "test": "tsc --noEmit && node --test tests/*.test.mjs && node tests/session.mjs --replay",
     "test:cli": "node --test tests/cli.test.mjs",
     "test:runtime": "node --test \"tests/!(blind|cli|install|tasks).test.mjs\"",

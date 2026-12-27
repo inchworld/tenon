@@ -3,36 +3,47 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 
 export const pkg = path.resolve(import.meta.dirname, '..')
-export const read = (p) => fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')
-export const json = (p) => JSON.parse(read(p))
 export const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 export const digest = (file) => hash(fs.readFileSync(file))
+export function read(p, digests) {
+  const bytes = fs.readFileSync(p, digests ? null : 'utf8')
+  if (digests) digests.set(p, hash(bytes))
+  return bytes.toString('utf8').replace(/^\uFEFF/, '')
+}
+export const json = (p, digests) => JSON.parse(read(p, digests))
 export const slash = (p) => p.replaceAll('\\', '/')
 export function expect(ok, message) {
   if (!ok) throw Error(message)
 }
-export function stat(p) {
-  const s = fs.lstatSync(p, { throwIfNoEntry: false })
-  expect(!s || s.isFile() || s.isDirectory(), p + ': symbolic link or special file, remove link first')
-  return s
+function checkType(p, item) {
+  expect(item.isFile() || item.isDirectory(), p + ': symbolic link or special file, remove link first')
 }
-export function list(p) {
-  const names = fs.readdirSync(p).sort()
+export function stat(p) {
+  const item = fs.lstatSync(p, { throwIfNoEntry: false })
+  if (item) checkType(p, item)
+  return item
+}
+function entries(p) {
+  const items = fs.readdirSync(p, { withFileTypes: true })
   const seen = new Set()
-  for (const name of names) {
+  for (const { name } of items) {
     const lower = name.toLowerCase()
     expect(!seen.has(lower), p + '/' + name + ': case conflict')
     seen.add(lower)
   }
-  return names
+  // Keep the original code-unit order, independent of the machine's locale.
+  return items.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 }
+export const list = (p) => entries(p).map((item) => item.name)
 export function walk(dir, visit, skip = () => false, relative = '') {
   if (!stat(dir)) return
-  for (const name of list(dir)) {
+  for (const item of entries(dir)) {
+    const { name } = item
     const rel = relative + name
     if (skip(rel)) continue
     const file = dir + '/' + name
-    const folder = stat(file).isDirectory()
+    checkType(file, item)
+    const folder = item.isDirectory()
     visit(file, rel, folder)
     if (folder) walk(file, visit, skip, rel + '/')
   }

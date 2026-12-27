@@ -16,6 +16,7 @@ type Source = {
   recovered: boolean
   damaged: Set<string>
 }
+type Checked = { heads: (Head | undefined)[]; source: Source | undefined }
 type Change = { raw: string | null } | { supply: () => unknown }
 const batchChars = 131072
 
@@ -26,7 +27,14 @@ const pageKey = (side: number, [name, generation]: Ref) =>
 // Detect accidental damage, including valid JSON with a changed number.
 function checksum(text: string) {
   let h = 2166136261
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619)
+  // Process two UTF-16 code units per loop on cold reads. Preserve the original
+  // order and multiplication after each unit, including an odd final unit.
+  let i = 0
+  for (; i + 1 < text.length; i += 2) {
+    h = Math.imul(h ^ text.charCodeAt(i), 16777619)
+    h = Math.imul(h ^ text.charCodeAt(i + 1), 16777619)
+  }
+  if (i < text.length) h = Math.imul(h ^ text.charCodeAt(i), 16777619)
   return h >>> 0
 }
 function pack(version: number, value: unknown) {
@@ -108,15 +116,21 @@ export function openPartitions<T>(
 
   // Both readers verify the same pages and mirrors. Only an exact match to the
   // bytes already checked under these manifests can skip the checksum loop.
-  function* scan(records: (string | null)[], decoded?: Map<string, T>, previous?: Source) {
+  function* scan(records: (string | null)[], decoded?: Map<string, T>, previous?: Checked) {
     let chars = 0,
       count = 0
-    function full() {
-      if (chars < batchChars && count < 32) return false
+    function full(limit = 32) {
+      if (chars < batchChars && count < limit) return false
       chars = count = 0
       return true
     }
-    const heads = records.slice(0, 2).map((raw) => manifest(raw, version))
+    // checkedRecords verified both raw heads. Copy the pair so a later commit
+    // cannot replace a head underneath a suspended scan.
+    let heads = previous?.heads.slice()
+    if (!heads) {
+      const first = manifest(records[0], version)
+      heads = [first, records[0] === records[1] ? first : manifest(records[1], version)]
+    }
     const log = unpack(records[2], version)?.data
     const garbage =
       Array.isArray(log) && log.every((k) => typeof k === 'string' && /^p[01]:[1-9][0-9]*:/.test(k))
@@ -131,14 +145,19 @@ export function openPartitions<T>(
       const pages = new Map<string, string>()
       const damaged = new Set<string>()
       const other = 1 - side
-      const known = previous?.side === side ? previous.pages : undefined
+      const known = previous?.source?.side === side ? previous.source.pages : undefined
+      // Each suspension rereads both manifests. Amortize that cost on tiny pages,
+      // keeping the character budget and the smaller batches for migrations.
+      const limit = head.version === version ? 128 : 32
+      let mirrors: Map<string, Ref> | undefined
       for (const ref of head.refs) {
-        if (full()) yield
+        if (full(limit)) yield
         count++
         let raw = get(pageKey(side, ref))
         if (raw === null || (known?.get(ref[0]) !== raw && checksum(raw) !== ref[2])) {
           // A mirror can only substitute for the very same immutable generation.
-          const mirror = heads[other]?.refs.find((r) => r[0] === ref[0])
+          mirrors ??= new Map(heads[other]?.refs.map((r) => [r[0], r]))
+          const mirror = mirrors.get(ref[0])
           if (!mirror || mirror[1] !== ref[1] || mirror[2] !== ref[2]) break
           raw = get(pageKey(other, mirror))
           if (raw === null || checksum(raw) !== ref[2]) break
@@ -187,7 +206,7 @@ export function openPartitions<T>(
     }
     return { records, heads, source, pages, migrating, garbage }
   }
-  function load(records: (string | null)[], decoded?: Map<string, T>, previous?: Source) {
+  function load(records: (string | null)[], decoded?: Map<string, T>, previous?: Checked) {
     const steps = scan(records, decoded, previous)
     let step = steps.next()
     while (!step.done) step = steps.next()
@@ -236,7 +255,7 @@ export function openPartitions<T>(
       scanRevision++
       // Keep the original manifests for conflict checks even if a page is unreadable.
       if (cached) cached.invalid = true
-      return remember(load(records, decoded, cached?.source))
+      return remember(load(records, decoded, cached))
     }
     return cached
   }
@@ -282,7 +301,8 @@ export function openPartitions<T>(
         if (source.damaged.has(ref[0])) write(pageKey(source.side, ref), source.pages.get(ref[0])!)
     }
     const batch = new Map(changes)
-    const pages = new Map(state.pages)
+    // Copy the full page table only when this batch needs publication.
+    let pages = !source || source.recovered || state.migrating ? new Map(state.pages) : undefined
     const finish = () =>
       batch.forEach((change, name) => {
         if (changes.get(name) === change) changes.delete(name)
@@ -292,8 +312,11 @@ export function openPartitions<T>(
     let work = 0
     for (const [name, change] of Array.from(batch)) {
       const raw = 'raw' in change ? change.raw : encode(name, change.supply())
-      if (raw === null) pages.delete(name)
-      else pages.set(name, raw)
+      if ((state.pages.get(name) ?? null) !== raw) {
+        pages ??= new Map(state.pages)
+        if (raw === null) pages.delete(name)
+        else pages.set(name, raw)
+      }
       work += raw?.length ?? 0
       if (work >= batchChars) {
         yield
@@ -303,21 +326,25 @@ export function openPartitions<T>(
     }
     const revision = Math.max(heads[0]?.revision ?? 0, heads[1]?.revision ?? 0) + 1
     if (!positive(revision)) throw Error('Invalid revision')
+    if (!pages) {
+      check()
+      finish()
+      if (!changes.size) base = undefined
+      return false
+    }
     const target = source ? 1 - source.side : 0
     const prior = new Map(source?.head.refs.map((ref) => [ref[0], ref]))
-    const retired = new Set(heads[target]?.refs.map((ref) => pageKey(target, ref)))
+    const retired = new Map(heads[target]?.refs.map((ref) => [ref[0], ref]))
     const refs: Ref[] = []
     const writes = new Map<string, string>()
-    let changed = !source || source.recovered || state.migrating || prior.size !== pages.size
     for (const [name, raw] of Array.from(pages)) {
       const old = prior.get(name)
       const reuse = old && source?.pages.get(name) === raw
-      if (!reuse) changed = true
       const ref: Ref = reuse ? old : [name, revision, checksum(raw)]
       // A previous edit needs copying once before both banks have their own copy.
-      // Never fetch every unchanged page on a warm save.
-      const key = pageKey(target, ref)
-      if (!retired.delete(key)) writes.set(key, raw)
+      // Compare name and generation before encoding storage keys.
+      if (retired.get(name)?.[1] === ref[1]) retired.delete(name)
+      else writes.set(pageKey(target, ref), raw)
       if (!source) writes.set(pageKey(1, ref), raw)
       refs.push(ref)
       if (!reuse) work += raw.length
@@ -328,15 +355,10 @@ export function openPartitions<T>(
       }
     }
     check()
-    if (!changed) {
-      finish()
-      if (!changes.size) base = undefined
-      return false
-    }
     const head = { version, revision, refs }
     const rawHead = pack(version, { revision, refs })
-    const keys = [...Array.from(writes.keys()), ...Array.from(retired)]
-    const journal = pack(version, keys)
+    const removed = Array.from(retired.values(), (ref) => pageKey(target, ref))
+    const journal = pack(version, [...Array.from(writes.keys()), ...removed])
     cached = undefined
     expectedJournal = journal
     write('pending', journal)
@@ -374,7 +396,10 @@ export function openPartitions<T>(
         expected[1] = rawHead
         heads[1] = head
       }
-      collect(heads, keys)
+      // Only the target bank's unreferenced keys were retired. Reconstruct
+      // the full live set only when recovering a journal after interruption.
+      for (const key of removed) store.remove(prefix + key)
+      store.remove(prefix + 'pending')
     } catch {
       return true
     } finally {
@@ -416,7 +441,7 @@ export function openPartitions<T>(
       const ticket = ++scanRevision
       const original = cached
       const currentScan = () => ticket === scanRevision && !running && cached === original
-      const steps = scan(records, value, running ? undefined : original?.source)
+      const steps = scan(records, value, running ? undefined : original)
       function check() {
         if (schema.version !== version || !same(records, inspect()))
           throw Error(prefix + 'save changed during read')

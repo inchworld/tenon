@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { temp, snapshots, game, entry } from './helpers.mjs'
-import { write, read, json, inventory, pkg, walk, slash } from '../tools/files.mjs'
+import { write, read, json, digest, inventory, pkg, walk, slash } from '../tools/files.mjs'
 import { shortId } from '../tools/sync.mjs'
 // Exercise the installed CLI directly. install.test.mjs also checks the npm bin.
 const bin = (cwd, ...args) =>
@@ -53,6 +53,39 @@ test('UUID | existing paths retain their published Creator identities', () => {
     })
   for (const [file, id] of Object.entries(ids))
     assert.equal(json(pkg + '/' + file).uuid, id, file + ': restore UUID from ' + base)
+})
+test('I/O | check each source and output once, recheck bytes and UUIDs on the next run', async (t) => {
+  const { a, api, source, out } = fixture()
+  const { run } = await import(pathToFileURL(source + '/tools/sync.mjs'))
+  const cwd = process.cwd()
+  process.chdir(a)
+  t.after(() => process.chdir(cwd))
+  const core = source + '/modules/core/index.ts'
+  const meta = core + '.meta'
+  for (const file of [api, core, meta]) write(file, '\uFEFF' + read(file))
+  const plan = run('web', true)
+  assert.equal(plan.entry, digest(api))
+  assert.equal(plan.files['core/index.ts'], digest(core))
+  assert.equal(plan.files['core/index.ts.meta'], digest(meta))
+  const reads = t.mock.method(fs, 'readFileSync')
+  const stats = t.mock.method(fs, 'lstatSync')
+  for (const sync of [false, true]) {
+    reads.mock.resetCalls()
+    stats.mock.resetCalls()
+    run('web', sync)
+    const paths = reads.mock.calls.map((call) => slash(String(call.arguments[0])))
+    for (const file of ['assets/tenon-api.ts', slash(core), slash(meta), 'assets/tenon/core/index.ts.meta'])
+      assert.equal(paths.filter((p) => p === file).length, 1, file)
+    assert(!stats.mock.calls.some((call) => call.arguments[0] === 'assets/tenon/core/index.ts'))
+  }
+  // A BOM-only edit changes the digest without changing the parsed value or UUID.
+  write(meta, read(meta))
+  assert.throws(() => run('web'), /core\/index.ts.meta: expected/)
+  run('web', true)
+  const before = inventory(out)
+  write(meta, JSON.stringify({ ...json(meta), uuid: randomUUID() }))
+  assert.throws(() => run('web', true), /UUID changed/)
+  assert.deepEqual(inventory(out), before)
 })
 test('I/O | inspect serialized bodies only for missing scripts or removed resources', async (t) => {
   const { a, api, source } = fixture()
