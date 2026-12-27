@@ -15,6 +15,21 @@ function bulk(db) {
   return slot
 }
 
+test('parts | checksums match v1.2.1 for odd, even, escaped and non-ASCII strings', () => {
+  const db = memory()
+  const slot = open(db, { version: 1, valid: (v) => typeof v === 'string' })
+  const values = ['', 'a', 'ab', '中文😀', '\u0000x', 'a'.repeat(32767)]
+  values.forEach((value, i) => slot.set(String(i), value))
+  slot.flush()
+  // Captured with the v1.2.1 writer, independent of the current reader.
+  const row = JSON.parse(db.get(key + '0'))
+  assert.equal(row.check, 2571099300)
+  assert.deepEqual(
+    JSON.parse(row.body).refs.map((ref) => ref[2]),
+    [4291472005, 1637994474, 4200116760, 787668118, 523774684, 3278809388],
+  )
+})
+
 test('parts | sliced reads bound page work, keep independent values and exclude uncommitted edits', async () => {
   const db = memory()
   let reads = 0,
@@ -42,6 +57,81 @@ test('parts | sliced reads bound page work, keep independent values and exclude 
   assert(slot.dirty)
   assert(slot.flush())
   assert.equal(slot.read().value.get('2').data, 'next')
+})
+
+test('parts | tiny pages share head checks but still parse and validate every committed value', async () => {
+  const db = memory()
+  let reads = 0,
+    parses = 0,
+    validations = 0
+  const { createStorage } = runtime('web', {
+    JSON: {
+      stringify: JSON.stringify,
+      parse(raw) {
+        parses++
+        return JSON.parse(raw)
+      },
+    },
+  })('storage')
+  const slot = createStorage('g', {
+    ...db,
+    get(k) {
+      if (k === key + '0' || k === key + '1' || k === key + 'pending') reads++
+      return db.get(k)
+    },
+  }).partitioned('s', {
+    version: 1,
+    valid(value) {
+      validations++
+      return Number.isSafeInteger(value)
+    },
+  })
+  for (let i = 0; i < 257; i++) slot.set(String(i), i)
+  slot.flush()
+  reads = parses = validations = 0
+  const stops = []
+  const snap = await slot.readAsync(async () => stops.push(validations))
+  assert.deepEqual(stops, [128, 256])
+  assert.equal(reads, 3 * (1 + stops.length + 1))
+  assert.equal(parses, 257)
+  assert.equal(validations, 257)
+  assert.equal(snap.value.get('256'), 256)
+  const other = open(db)
+  other.set('256', 500)
+  other.flush()
+  assert.equal(slot.read().value.get('256'), 500)
+})
+
+test('parts | a fallback to an older schema keeps small migration batches', async () => {
+  const db = memory()
+  const first = open(db)
+  for (let i = 0; i < 97; i++) first.set(String(i), i)
+  first.flush()
+  const format = { ...schema, version: 2, migrate: { 1: (v) => v } }
+  const next = open(db, format)
+  next.set('0', 100)
+  next.flush()
+  db.remove(key + 'p1:2:0')
+  let reads = 0,
+    total = 0
+  const reader = open(
+    {
+      ...db,
+      get(k) {
+        if (k.startsWith(key + 'p0:')) reads++
+        return db.get(k)
+      },
+    },
+    format,
+  )
+  const snap = await reader.readAsync(async () => {
+    assert(reads <= 32)
+    total += reads
+    reads = 0
+  })
+  assert.equal(total, 97)
+  assert(snap.recovered && reader.dirty)
+  assert.equal(snap.value.get('0'), 0)
 })
 
 test('parts | warm and sliced reads detect damaged pages even after caching', async () => {
@@ -415,6 +505,43 @@ test('parts | synchronous nested flush cannot preempt a running journal step', (
   assert(slot.dirty)
   assert(slot.flush())
   assert.equal(open(db).read().value.get('extra'), 42)
+})
+
+test('parts | identical edits skip page-key work, keep later edits and verify the base after suppliers', async () => {
+  const db = memory()
+  let keys = 0
+  const { createStorage } = runtime('web', {
+    encodeURIComponent(name) {
+      keys++
+      return encodeURIComponent(name)
+    },
+  })('storage')
+  const slot = createStorage('g', db).partitioned('s', schema)
+  for (let i = 0; i < 512; i++) slot.set(String(i), i)
+  slot.flush()
+  assert(keys > 0)
+  keys = 0
+  slot.set('1', 1)
+  slot.remove('absent')
+  slot.defer('2', () => {
+    slot.set('2', 42)
+    return 2
+  })
+  assert(!(await slot.flushAsync(pause)))
+  assert.equal(keys, 0)
+  assert(slot.dirty)
+  assert(slot.flush())
+  assert.equal(keys, 2) // The new generation and the retired generation of this page only.
+  assert.equal(open(db).read().value.get('2'), 42)
+  slot.defer('1', () => {
+    const other = open(db)
+    other.set('1', 100)
+    other.flush()
+    return 1
+  })
+  assert.throws(() => slot.flush(), /changed/)
+  assert(slot.dirty)
+  assert.equal(open(db).read().value.get('1'), 100)
 })
 
 test('parts | 1 MiB, only the touched page and previous outstanding mirror require I/O', async () => {
