@@ -77,10 +77,14 @@ export function edgeOffset(extra: number, limit: number) {
   return Math.min(Math.max(0, limit), Math.max(0, extra - 60) * 0.3)
 }
 export function safeViewport(design: Design) {
-  return measure(design, view.getFrameSize())
+  return measure(design, dimensions())
 }
-function measure(design: Design, frame: { width: number; height: number }) {
+function dimensions() {
+  const { width: frameWidth, height: frameHeight } = view.getFrameSize()
   const { width, height } = view.getVisibleSize()
+  return { frameWidth, frameHeight, width, height }
+}
+function measure(design: Design, size: ReturnType<typeof dimensions>) {
   let area: Area | undefined
   try {
     area = sys.getSafeAreaRect(false)
@@ -88,10 +92,10 @@ function measure(design: Design, frame: { width: number; height: number }) {
     /* No native safe area. */
   }
   const host = deviceInfo()
-  return fitSurface(design, width, height, area, {
+  return fitSurface(design, size.width, size.height, area, {
     ...host,
-    windowWidth: host.windowWidth || frame.width,
-    windowHeight: host.windowHeight || frame.height,
+    windowWidth: host.windowWidth || size.frameWidth,
+    windowHeight: host.windowHeight || size.frameHeight,
   })
 }
 /** Use a top-left anchored content node under a centered full-screen Canvas. */
@@ -107,28 +111,48 @@ export function bindViewport(
   const scope = createScope()
   let cancel = () => {}
   let revision = 0
-  function refresh() {
+  let burst: ReturnType<typeof dimensions> | undefined
+  const resize = () => refresh(true)
+  const show = () => refresh(false)
+  function refresh(resizing: boolean) {
+    if (scope.disposed) return
+    const start = revision
+    const initial = dimensions()
+    if (start !== revision || scope.disposed) return
+    // Both resize sources can fire together. The scheduled zero-delay pass will
+    // read fresh insets even when the frame and visible size stay unchanged.
+    if (
+      resizing &&
+      burst &&
+      initial.frameWidth === burst.frameWidth &&
+      initial.frameHeight === burst.frameHeight &&
+      initial.width === burst.width &&
+      initial.height === burst.height
+    )
+      return
     // A transform or layout callback can synchronously trigger another resize.
     const ticket = ++revision
     const current = () => ticket === revision && !scope.disposed
     cancel()
     function fit(step: number) {
       if (!current()) return
-      const frame = view.getFrameSize()
-      const v = measure(design, frame)
+      burst = undefined
+      const size = step ? dimensions() : initial
+      if (!current()) return
+      const v = measure(design, size)
       if (!current()) return
       if (v) {
         if (beforeChange) {
           const changed =
             previous &&
-            (frame.width !== frameWidth ||
-              frame.height !== frameHeight ||
+            (size.frameWidth !== frameWidth ||
+              size.frameHeight !== frameHeight ||
               Math.abs(previous.x - v.x) > 0.01 ||
               Math.abs(previous.y - v.y) > 0.01 ||
               Math.abs(previous.scale - v.scale) > 0.0001)
           previous = v
-          frameWidth = frame.width
-          frameHeight = frame.height
+          frameWidth = size.frameWidth
+          frameHeight = size.frameHeight
           if (changed) beforeChange()
           if (!current()) return
         }
@@ -138,18 +162,20 @@ export function bindViewport(
         if (!current()) return
         layout?.(v)
       }
-      if (current() && step < 3 && (!step || !v || v.pending))
+      if (current() && step < 3 && (!step || !v || v.pending)) {
         cancel = scope.after([0, 150, 500][step], () => fit(step + 1))
+        if (resizing && !step) burst = initial
+      }
     }
     fit(0)
   }
   try {
-    scope.own(onWindowResize(refresh))
-    view.on('canvas-resize', refresh)
-    scope.own(() => view.off('canvas-resize', refresh))
-    game.on(Game.EVENT_SHOW, refresh)
-    scope.own(() => game.off(Game.EVENT_SHOW, refresh))
-    refresh()
+    scope.own(onWindowResize(resize))
+    view.on('canvas-resize', resize)
+    scope.own(() => view.off('canvas-resize', resize))
+    game.on(Game.EVENT_SHOW, show)
+    scope.own(() => game.off(Game.EVENT_SHOW, show))
+    show()
     return () => {
       scope.dispose()
     }

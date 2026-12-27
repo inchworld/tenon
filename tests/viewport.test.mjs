@@ -11,25 +11,36 @@ function screen() {
     off: (name) => events.delete(name),
   }
   const size = { width: 320, height: 640, bottom: 20 }
+  const visible = {},
+    host = {},
+    calls = { safe: 0, host: 0, scale: 0, position: 0, timers: 0 }
   const hooks = {}
   let frames = 0
   const cc = {
     game: listeners,
     Game: { EVENT_SHOW: 'show' },
-    sys: { getSafeAreaRect: () => undefined },
+    sys: {
+      getSafeAreaRect() {
+        calls.safe++
+      },
+    },
     view: {
       ...listeners,
-      getVisibleSize: () => ({ ...size }),
+      getVisibleSize: () => ({ ...size, ...visible }),
       getFrameSize() {
         frames++
-        return { ...size }
+        const frame = { ...size }
+        hooks.frame?.()
+        return frame
       },
     },
   }
   const wx = {
+    getWindowInfo: () => host,
     onWindowResize: (fn) => listeners.on('resize', fn),
     offWindowResize: () => listeners.off('resize'),
     getMenuButtonBoundingClientRect: () => {
+      calls.host++
       hooks.measure?.()
       return { bottom: size.bottom }
     },
@@ -37,10 +48,12 @@ function screen() {
   const root = {
     position: { z: 5 },
     setScale(x) {
+      calls.scale++
       this.scale = x
       hooks.scale?.()
     },
     setPosition(x, y, z) {
+      calls.position++
       this.position = { x, y, z }
       hooks.position?.()
     },
@@ -49,6 +62,7 @@ function screen() {
     cc,
     wx,
     setTimeout(fn, ms) {
+      calls.timers++
       timers.set(fn, ms)
       return fn
     },
@@ -68,10 +82,104 @@ function screen() {
     const [fn] = timers.keys()
     fn()
   }
-  return { size, hooks, events, timers, layouts, root, off, run, frames: () => frames }
+  return { size, visible, host, calls, hooks, events, timers, layouts, root, off, run, frames: () => frames }
 }
 
-for (const stage of ['measure', 'before', 'scale', 'position', 'layout']) {
+test('viewport | repeated paired notifications share one immediate layout and one fresh measurement', () => {
+  const s = screen()
+  s.run(0)
+  const resize = s.events.get('resize'),
+    canvas = s.events.get('canvas-resize')
+  for (let i = 0; i < 100; i++) {
+    resize()
+    canvas()
+  }
+  assert.deepEqual(s.calls, { safe: 3, host: 3, scale: 3, position: 3, timers: 2 })
+  assert.equal(s.layouts.length, 3)
+  s.run(0)
+  assert.deepEqual(s.calls, { safe: 4, host: 4, scale: 4, position: 4, timers: 2 })
+  assert.equal(s.layouts.length, 4)
+  for (let i = 0; i < 100; i++) {
+    canvas()
+    resize()
+    s.run(0)
+  }
+  assert.deepEqual(s.calls, { safe: 204, host: 204, scale: 204, position: 204, timers: 102 })
+  assert.equal(s.layouts.length, 204)
+  s.off()
+})
+
+test('viewport | unchanged dimensions still pick up safe areas, foreground and delayed capsules', () => {
+  const s = screen()
+  const resize = s.events.get('resize'),
+    canvas = s.events.get('canvas-resize')
+  s.host.safeArea = { left: 12, right: 320, top: 0, bottom: 640 }
+  canvas()
+  assert.equal(s.layouts.at(-1).left, 12)
+  s.host.safeArea.left = 18
+  resize()
+  s.run(0)
+  assert.equal(s.layouts.at(-1).left, 18)
+  s.size.bottom = 40
+  resize()
+  assert.equal(s.layouts.at(-1).top, 44)
+  s.size.bottom = 50
+  s.events.get('show')()
+  assert.equal(s.layouts.at(-1).top, 54)
+  s.size.bottom = 56
+  resize()
+  assert.equal(s.layouts.at(-1).top, 60)
+  s.size.bottom = 0
+  canvas()
+  s.run(0)
+  assert(s.layouts.at(-1).pending)
+  s.size.bottom = 70
+  s.run(150)
+  assert.equal(s.layouts.at(-1).top, 74)
+  assert.equal(s.timers.size, 0)
+  s.off()
+})
+
+test('viewport | changes to either size interrupt a burst and released callbacks do no work', () => {
+  const s = screen()
+  const resize = s.events.get('resize'),
+    canvas = s.events.get('canvas-resize'),
+    show = s.events.get('show')
+  resize()
+  const [stale] = s.timers.keys()
+  s.visible.width = 300
+  canvas()
+  assert.equal(s.layouts.at(-1).width, 300)
+  s.size.height = 320
+  s.visible.height = 640
+  resize()
+  assert.equal(s.layouts.at(-1).top, 48)
+  stale()
+  canvas()
+  const [retry] = s.timers.keys()
+  assert.equal(s.calls.host, 4)
+  const frames = s.frames()
+  s.off()
+  for (const fn of [retry, canvas, resize, show]) fn()
+  assert.equal(s.frames(), frames)
+  assert.equal(s.timers.size + s.events.size, 0)
+})
+
+test('viewport | a synchronous resize during layout is immediate even at the same size', () => {
+  const s = screen()
+  s.hooks.layout = () => {
+    delete s.hooks.layout
+    s.size.bottom = 80
+    s.events.get('canvas-resize')()
+  }
+  s.events.get('resize')()
+  assert.equal(s.layouts.at(-1).top, 84)
+  s.run(0)
+  assert.equal(s.timers.size, 0)
+  s.off()
+})
+
+for (const stage of ['frame', 'measure', 'before', 'scale', 'position', 'layout']) {
   test('viewport | a resize during ' + stage + ' owns the latest transform and only retry', () => {
     const s = screen()
     const [stale] = s.timers.keys()
