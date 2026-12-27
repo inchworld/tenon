@@ -302,7 +302,10 @@ test('simple save | primitive changes skip repeated full JSON snapshots and pres
   const loaded = await save.load()
   initial.blob.text = loaded.blob.text = 'edited'
   reads = writes = 0
-  for (let n = 1; n <= 100; n++) save.update({ n, label: 'b', enabled: false })
+  for (let n = 1; n <= 100; n++) save.update({ n: save.get('n') + 1, label: 'b', enabled: false })
+  assert.equal(save.get('n'), 100)
+  assert.equal(save.get('label'), 'b')
+  assert.equal(save.get('enabled'), false)
   assert.equal(reads + writes, 0)
   assert.equal(store.map.size, 0)
   assert.equal(timer.tasks.size, 1)
@@ -327,6 +330,41 @@ test('simple save | primitive changes skip repeated full JSON snapshots and pres
   save.dispose()
 })
 
+test('simple save | get reads only own fields and copies only the selected branch', async () => {
+  const serialized = []
+  const json = {
+    parse: JSON.parse,
+    stringify(value) {
+      serialized.push(value)
+      return JSON.stringify(value)
+    },
+  }
+  const save = runtime('web', { JSON: json })('save').createGameSave({
+    gameId: 'test',
+    defaults: { items: [{ n: 1 }], empty: null, note: 'x'.repeat(32768) },
+    store: memory(),
+    clock: clock(),
+  })
+  assert.throws(() => save.get('items'), /Load/)
+  await save.load()
+  serialized.length = 0
+  for (const key of ['optional', 'constructor', '__proto__', 'toString'])
+    assert.equal(save.get(key), undefined)
+  assert.equal(save.get('empty'), null)
+  save.get('items')[0].n = 99
+  assert.deepEqual(serialized, [[{ n: 1 }]])
+  assert.deepEqual(save.get('items'), [{ n: 1 }])
+  assert(!save.dirty)
+  save.update({ optional: { nested: [2] }, ['__proto__']: 'own' })
+  assert.equal(save.get('__proto__'), 'own')
+  save.get('optional').nested.push(3)
+  assert.deepEqual(save.get('optional'), { nested: [2] })
+  save.update({ optional: undefined })
+  assert.equal(save.get('optional'), undefined)
+  save.dispose()
+  assert.throws(() => save.get('items'), /disposed/)
+})
+
 test('simple save | custom validation never receives shared branches from previous edits', async () => {
   const save = use.createGameSave({
     gameId: 'test',
@@ -342,6 +380,7 @@ test('simple save | custom validation never receives shared branches from previo
     },
   })
   await save.load()
+  save.get('nested').n = 99
   assert.throws(() => save.update({ n: 2 }), /Invalid/)
   assert.equal(save.data.nested.n, 1)
   save.dispose()
@@ -373,6 +412,28 @@ test('simple save | server mode accepts reordered JSON without mistaking it for 
   assert(!save.pending)
   assert.equal(save.data.level, 7)
   save.dispose()
+})
+
+test('simple save | the example combines a level and its collected hint bonuses in one update', async () => {
+  const db = memory()
+  const { openProgress } = runtime('web', {
+    localStorage: { getItem: db.get, setItem: db.set, removeItem: db.remove },
+  })('examples/autosave')
+  const game = await openProgress('puzzle', 'A')
+  const patches = []
+  const update = game.save.update
+  game.save.update = (patch) => {
+    patches.push(patch)
+    update(patch)
+  }
+  for (const bonus of [-1, 1.5, Infinity]) await assert.rejects(game.completeLevel(bonus), /bonus/i)
+  await game.completeLevel(2 + 3)
+  assert.deepEqual(patches, [{ level: 2, hints: 5 }])
+  assert(!game.save.dirty)
+  game.dispose()
+  const next = await openProgress('puzzle', 'A')
+  assert.deepEqual(next.save.data, { ...defaults, level: 2, hints: 5 })
+  next.dispose()
 })
 
 test('simple save | Web uses local progress even with database config', async () => {
@@ -410,6 +471,7 @@ for (const target of ['wechat', 'douyin']) {
       assert.equal(d.errors.length, 1)
       assert(save.dirty)
       assert.throws(() => save.data, /quota/)
+      assert.throws(() => save.get('level'), /quota/)
       assert.throws(() => save.update({ level: 2 }), /quota/)
       await assert.rejects(save.sync(), /quota/)
       assert.throws(() => save.dispose(), /quota/)
@@ -421,6 +483,7 @@ for (const target of ['wechat', 'douyin']) {
       }
       blocked = false
       assert.equal((await save.load()).level, 12)
+      assert.equal(save.get('level'), 12)
       assert.equal(save.error, undefined)
       assert.equal(d.listeners(), 2)
       assert(!save.dirty && !save.pending)

@@ -35,8 +35,10 @@ export async function openProgress(
     setSound(sound: boolean) {
       save.update({ sound })
     },
-    async completeLevel() {
-      save.update({ level: save.data.level + 1 })
+    // Sum hint pickups during play and commit the total together with the level.
+    async completeLevel(bonusHints = 0) {
+      if (!Number.isSafeInteger(bonusHints) || bonusHints < 0) throw Error('Invalid hint bonus')
+      save.update({ level: save.get('level') + 1, hints: save.get('hints') + bonusHints })
       save.flush()
       // A failed upload stays pending. Never apply the same win a second time.
       try {
@@ -47,7 +49,7 @@ export async function openProgress(
     },
     // Call once after a confirmed full view. On a write error retry save.flush(), never grant twice.
     grantHints() {
-      save.update({ hints: save.data.hints + 3 })
+      save.update({ hints: save.get('hints') + 3 })
       save.flush()
     },
     dispose: save.dispose,
