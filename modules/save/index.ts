@@ -157,15 +157,22 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
   let loaded = false,
     visible = true,
     dirty = false
-  let cancelLocal: Release | undefined, cancelCloud: Release | undefined
+  let cancelLocal: Release | undefined, cancelCloud: Release | undefined, unsubscribe: Release | undefined
   let flight: Promise<boolean> | undefined
+  let opening = false
+  let restore: State<T> | undefined
+  let writing: 'local' | 'restore' | undefined
   let conflict: { data: T; revision: number; upgrade: boolean } | undefined
   let error: unknown
   let localError: unknown
   let retryMs = 0
-  function ready() {
+  function ready(retry = false) {
     if (scope.disposed) throw Error('Save disposed')
     if (!loaded) throw Error('Load save first')
+    if (restore && !retry) throw localError ?? Error('Save restore in progress')
+  }
+  function listen() {
+    if (!unsubscribe && platform.supports('lifecycle')) unsubscribe = scope.own(onForeground(visibility))
   }
   function scheduleLocal() {
     if (dirty && visible && !cancelLocal && !scope.disposed)
@@ -178,15 +185,14 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
       })
   }
   function flush() {
-    ready()
+    ready(true)
+    if (writing) throw Error('Save write in progress')
+    if (restore) return resume(restore)
     cancelLocal?.()
     cancelLocal = undefined
     if (!dirty) return false
     try {
-      slot.write(state)
-      localError = undefined
-      retryMs = 0
-      dirty = false
+      accept(state)
       return true
     } catch (e) {
       localError = e
@@ -197,7 +203,7 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
     }
   }
   function scheduleCloud() {
-    if (remote && visible && !scope.disposed && !conflict && !cancelCloud)
+    if (remote && visible && !scope.disposed && !conflict && !restore && !cancelCloud)
       cancelCloud = scope.after(Math.max(syncIntervalMs, retryMs), () => {
         cancelCloud = undefined
         void background()
@@ -205,6 +211,8 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
   }
   function update(patch: Partial<T>) {
     ready()
+    // A store callback still sees the previous snapshot until the replacement commits.
+    if (writing === 'restore') throw Error('Save restore in progress')
     // Evaluate getters once. Only the default validator may share untouched, private branches.
     const delta = { ...patch }
     const merged = { ...state.data, ...delta }
@@ -214,19 +222,64 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
     state = { ...state, data, pending: !!remote }
     dirty = true
     scheduleCloud()
-    if (!autosaveMs || !visible) flush()
+    if (!writing && (!autosaveMs || !visible)) flush()
     else scheduleLocal()
   }
 
   // Commit locally before publishing a restored snapshot or advancing the acknowledged revision.
-  function accept(next: State<T>) {
-    slot.write(next)
+  function write(next: State<T>) {
+    if (writing) throw Error('Save write in progress')
+    const previous = state
+    writing = next.data === state.data ? 'local' : 'restore'
+    try {
+      slot.write(next)
+    } finally {
+      writing = undefined
+    }
     localError = undefined
     retryMs = 0
+    if (state !== previous) {
+      // A store callback edited local progress. Acknowledge only the committed base.
+      state = { ...state, revision: next.revision }
+      return
+    }
     state = next
     dirty = false
     cancelLocal?.()
     cancelLocal = undefined
+  }
+  function accept(next: State<T>) {
+    write(next)
+    if (dirty && (!autosaveMs || !visible)) {
+      // Give immediate saves one more pass without recursing into a busy journal.
+      write(state)
+      if (dirty) throw Error('Save changed during write')
+    }
+  }
+  // A failed first restore has no local fallback. Keep the validated cloud snapshot for
+  // an explicit retry, without retaining an abandoned load through timers or a subscription.
+  function resume(next: State<T>) {
+    const differs = !same(state.data, next.data)
+    try {
+      listen()
+      accept(next)
+    } catch (e) {
+      localError = e
+      const release = unsubscribe
+      unsubscribe = undefined
+      release?.()
+      throw e
+    }
+    restore = undefined
+    if (next.pending && !flight) scheduleCloud()
+    if (differs) {
+      try {
+        options.onRestore?.(copy(next.data))
+      } catch (e) {
+        options.onError?.(e)
+      }
+    }
+    return true
   }
   async function exchange() {
     if (!remote) return false
@@ -244,15 +297,22 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
         throw new SaveConflict()
       }
       if (advanced || (!state.pending && newer.upgrade)) {
-        accept({ data, revision: result.revision, pending: newer.upgrade })
-        if (differs) options.onRestore?.(copy(data))
+        const next = { data, revision: result.revision, pending: newer.upgrade }
+        if (opening && !state.pending) {
+          restore = next
+          dirty = true
+          flush()
+        } else {
+          accept(next)
+          if (differs) options.onRestore?.(copy(data))
+        }
       }
     } else if (state.revision) {
       throw Error('Cloud save missing')
     }
     if (scope.disposed || !state.pending) return true
-    flush()
     const sent = state
+    flush()
     const ack = await remote.write(key, { version, data: sent.data }, sent.revision).catch(async (e) => {
       if (e instanceof SaveConflict && !scope.disposed) {
         const latest = await remote.read(key)
@@ -273,7 +333,7 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
     return true
   }
   function sync(): Promise<boolean> {
-    ready()
+    ready(true)
     cancelCloud?.()
     cancelCloud = undefined
     try {
@@ -291,7 +351,7 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
           return result
         },
         (e) => {
-          error = e
+          if (!restore) error = e
           scheduleCloud()
           throw e
         },
@@ -312,7 +372,7 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
   function visibility(shown: boolean) {
     if (visible === shown) return
     visible = shown
-    if (!loaded) return
+    if (!loaded || restore) return
     if (!shown) {
       cancelCloud?.()
       cancelCloud = undefined
@@ -325,15 +385,24 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
       if (scope.disposed) throw Error('Save disposed')
       if (!loaded) {
         const saved = slot.read()
-        if (platform.supports('lifecycle')) scope.own(onForeground(visibility))
+        listen()
         if (saved.found) state = saved.value
         loaded = true
         if (remote) {
+          opening = !saved.found
           const initial = background()
           // Existing players can resume immediately even when the network is slow.
-          if (!saved.found) await initial
+          if (opening) {
+            try {
+              await initial
+            } finally {
+              opening = false
+            }
+          }
         }
       } else if (flight) await flight.catch(() => {})
+      else if (restore) flush()
+      if (restore) throw localError
       return copy(state.data)
     },
     get data() {
@@ -372,6 +441,7 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
     dispose() {
       if (scope.disposed) return
       if (loaded) flush()
+      if (dirty) throw Error('Save changed during disposal')
       scope.dispose()
     },
   }

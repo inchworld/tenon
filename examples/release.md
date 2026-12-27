@@ -45,6 +45,8 @@ Node 服务器按游戏选用[微信换码](../adapters/wechat/login/session.cjs
 
 [openProgress](autosave.ts) 使用 `createGameSave` 和 `platform`，把这两个名字分别从 `./tenon/save/index` 和 `./tenon/platform/index` 导出到游戏入口。调用 `await openProgress(gameId, profile, { wechat: wechatEnv, douyin: douyinEnv })`，传入已开通的公开环境 ID。省略某端的 ID 时该端只使用本地存档。Web 和 Tenon 预览构建只使用本地副本。不要把密钥、访问令牌或管理员凭据放入客户端。
 
+首次加载已取回云档却无法保存到本地时，示例会抛出带 `cause` 和 `retry` 的错误。让游戏停留在加载界面。存储恢复后，在重试按钮回调里调用 `await error.retry()` 取得进度，沿用原来的存档实例。重试仍可能失败，请继续处理错误。其他加载错误没有这个入口，应先核对原因和原始记录。
+
 1. 微信按[小游戏云开发指南](https://docs.cloudbase.net/quick-start/frameworks/wechat-minigame-native)开通支持原生文档 SDK 和文档级隔离的环境，创建 `saves` 集合。按[创建者权限规则](https://docs.cloudbase.net/database/security-rules/)限制用户只能读写自己的记录。使用 `wx.cloud.database({env})`，查询条件中的 `_openid: '{openid}'` 由平台解析。若所选环境不支持此隔离方式或条件更新，使用下面的服务端模式，不能放宽为公共读写。
 2. 抖音按[小游戏进度存储指南](https://developer.open-douyin.com/docs/resource/zh-CN/developer/tools/cloud/develop-guide/local-develop/douyincloud-basedon-app/mini-game-how-to-use-cloud)开通文档型云数据库，创建 `saves` 并设置“仅创建者可读写”。使用 `tt.createCloud({envID})` 获取实例，等待 `cloud.database()` 后调用 [Collection API](https://developer.open-douyin.com/docs/resource/zh-CN/developer/tools/cloud/api-reference/cloud-database/client/sdk-collection)。该端依靠集合权限隔离不同用户。
 3. 同一账号在各设备使用稳定的 `profile` 和 `name`，默认分别为 `default` 和 `progress`。设备支持多账号时传入每个账号独立的非敏感标识。切换前先释放旧实例。两端身份独立，不做跨平台合并。发布前用两个真实账号检查互不可读写。

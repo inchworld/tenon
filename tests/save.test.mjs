@@ -165,6 +165,41 @@ test('simple save | JSON isolation, coalescing, explicit flush and disposal', as
   assert.equal((await open().load()).level, 120)
 })
 
+test('simple save | a store callback can update progress without a nested journal write', async () => {
+  for (const autosaveMs of [250, 0]) {
+    const db = memory(),
+      timer = clock()
+    let once = true
+    const save = use.createGameSave({
+      ...base,
+      autosaveMs,
+      clock: timer,
+      store: {
+        ...db,
+        set(k, v) {
+          db.set(k, v)
+          if (!once) return
+          once = false
+          save.update({ level: 3 })
+        },
+      },
+    })
+    await save.load()
+    save.update({ level: 2 })
+    if (autosaveMs) {
+      assert(save.flush())
+      assert(save.dirty)
+      timer.run()
+    }
+    assert(!save.dirty)
+    assert.equal(save.data.level, 3)
+    save.dispose()
+    const next = use.createGameSave({ ...base, store: db, clock: timer })
+    assert.equal((await next.load()).level, 3)
+    next.dispose()
+  }
+})
+
 test('simple save | quota retry, backup recovery and version checks', async () => {
   const db = memory(),
     timer = clock(),
@@ -352,6 +387,199 @@ test('simple save | Web uses local progress even with database config', async ()
   )
 })
 for (const target of ['wechat', 'douyin']) {
+  test(
+    target + ' | first cloud restore waits for a local commit and retries without another read',
+    async () => {
+      const world = [{ ...document(12, 5), owner: 'A' }],
+        d = device(target, world),
+        events = []
+      let blocked = true
+      const save = d.open({
+        store: {
+          ...d.store,
+          set(k, v) {
+            if (blocked && !k.endsWith(':candidate')) throw Error('quota')
+            d.store.set(k, v)
+          },
+        },
+        onRestore: (data) => events.push(data.level),
+      })
+      const loads = [save.load(), save.load()]
+      await Promise.all(loads.map((p) => assert.rejects(p, /quota/)))
+      assert.match(save.error.message, /quota/)
+      assert.equal(d.errors.length, 1)
+      assert(save.dirty)
+      assert.throws(() => save.data, /quota/)
+      assert.throws(() => save.update({ level: 2 }), /quota/)
+      await assert.rejects(save.sync(), /quota/)
+      assert.throws(() => save.dispose(), /quota/)
+      assert.equal(d.listeners(), 0)
+      assert.equal(d.timer.tasks.size, 0)
+      assert.deepEqual(events, [])
+      d.hooks.read = () => {
+        throw Error('offline')
+      }
+      blocked = false
+      assert.equal((await save.load()).level, 12)
+      assert.equal(save.error, undefined)
+      assert.equal(d.listeners(), 2)
+      assert(!save.dirty && !save.pending)
+      assert.deepEqual(events, [12])
+      assert.equal(d.calls.filter((v) => v === 'get').length, 1)
+      assert.equal(world[0].revision, 5)
+      assert.equal(d.timer.tasks.size, 0)
+      save.dispose()
+      const next = d.open()
+      assert.equal((await next.load()).level, 12)
+      next.dispose()
+    },
+  )
+
+  test(
+    target + ' | a hidden restore retries the migration locally before notifying or uploading',
+    async () => {
+      const world = [{ ...document(9), owner: 'A' }],
+        d = device(target, world)
+      let blocked = true,
+        migrations = 0,
+        restores = 0
+      const save = d.open({
+        version: 2,
+        migrate: {
+          1: (data) => {
+            migrations++
+            return { ...data, level: data.level + 1 }
+          },
+        },
+        store: {
+          ...d.store,
+          set(k, v) {
+            if (blocked) throw Error('quota')
+            d.store.set(k, v)
+          },
+        },
+        onRestore() {
+          restores++
+          throw Error('observer')
+        },
+      })
+      const opening = save.load()
+      d.hide()
+      await assert.rejects(opening, /quota/)
+      assert.equal(restores, 0)
+      assert.equal(d.listeners(), 0)
+      assert.equal(d.timer.tasks.size, 0)
+      assert(!d.calls.includes('update'))
+      d.show()
+      blocked = false
+      assert(save.flush())
+      assert.equal((await save.load()).level, 10)
+      assert.equal(restores, 1)
+      assert.equal(migrations, 1)
+      assert.deepEqual(
+        d.errors.map((e) => e.message),
+        ['quota', 'observer'],
+      )
+      assert(!save.dirty && save.pending)
+      d.timer.run()
+      await tick()
+      assert(!save.pending)
+      assert.equal(world[0].revision, 2)
+      assert.equal(JSON.parse(world[0].payload).data.level, 10)
+      save.dispose()
+    },
+  )
+
+  test(target + ' | a store callback cannot apply a stale edit over a newer cloud snapshot', async () => {
+    const world = [{ ...document(4), owner: 'A' }],
+      d = device(target, world)
+    const seed = d.open()
+    await seed.load()
+    seed.dispose()
+    Object.assign(world[0], document(12, 2))
+    const restored = []
+    let rejected
+    const save = d.open({
+      store: {
+        ...d.store,
+        set(k, v) {
+          d.store.set(k, v)
+          if (!k.endsWith(':candidate')) return
+          try {
+            save.update({ level: save.data.level + 1 })
+          } catch (error) {
+            rejected = error
+          }
+        },
+      },
+      onRestore: (v) => restored.push(v.level),
+    })
+    assert.equal((await save.load()).level, 4)
+    await tick()
+    assert.match(rejected?.message ?? '', /restore in progress/)
+    assert.deepEqual(restored, [12])
+    assert.equal(save.data.level, 12)
+    assert(!save.dirty && !save.pending)
+    assert.equal(world[0].revision, 2)
+    assert(!d.calls.includes('update'))
+    save.dispose()
+  })
+
+  test(target + ' | local players keep their last good progress after a failed cloud restore', async () => {
+    const world = [{ ...document(4), owner: 'A' }],
+      d = device(target, world)
+    const seed = d.open()
+    await seed.load()
+    seed.dispose()
+    Object.assign(world[0], document(12, 2))
+    const save = d.open({
+      store: {
+        ...d.store,
+        set() {
+          throw Error('quota')
+        },
+      },
+    })
+    assert.equal((await save.load()).level, 4)
+    await tick()
+    assert.match(save.error.message, /quota/)
+    assert(!save.dirty)
+    assert.equal(save.data.level, 4)
+    save.dispose()
+  })
+
+  test(
+    target + ' | a local edit during acknowledgement keeps the new revision and its own data',
+    async () => {
+      const world = [],
+        d = device(target, world)
+      let once = true
+      const save = d.open({
+        store: {
+          ...d.store,
+          set(k, v) {
+            d.store.set(k, v)
+            if (once && k.endsWith(':candidate') && JSON.parse(v).value.revision === 1) {
+              once = false
+              save.update({ level: 3 })
+            }
+          },
+        },
+      })
+      await save.load()
+      save.update({ level: 2 })
+      await save.sync()
+      assert.equal(save.data.level, 3)
+      assert(save.pending && save.dirty)
+      assert.equal(JSON.parse(world[0].payload).data.level, 2)
+      await save.sync()
+      assert.equal(world[0].revision, 2)
+      assert.equal(JSON.parse(world[0].payload).data.level, 3)
+      assert(!save.pending && !save.dirty)
+      save.dispose()
+    },
+  )
+
   test(target + ' | failed lifecycle registration keeps load retryable', async () => {
     const d = device(target)
     const save = d.open({ cloud: undefined })
@@ -635,6 +863,33 @@ for (const target of ['wechat', 'douyin']) {
     assert.equal(JSON.parse(world[0].payload).version, 2)
     assert(!save.pending)
     save.dispose()
+  })
+
+  test(target + ' | the example can retry a cloud restore with the original slot', async () => {
+    const d = device(target, [{ ...document(12), owner: 'A' }])
+    const { openProgress } = d.load('examples/autosave')
+    const errors = []
+    const get = d.host.getStorageSync
+    d.host.getStorageSync = (k) => {
+      const value = get(k)
+      if (value && k.endsWith(':candidate')) {
+        d.host.getStorageSync = get
+        throw Error('readback')
+      }
+      return value
+    }
+    const failed = await openProgress('puzzle', 'A', { [target]: 'demo' }, (e) => errors.push(e)).catch(
+      (e) => e,
+    )
+    assert(failed instanceof Error)
+    assert.match(failed.cause.message, /readback/)
+    assert.deepEqual(errors, [failed.cause])
+    assert.equal(d.listeners(), 0)
+    const game = await failed.retry()
+    assert.equal(game.save.data.level, 12)
+    assert.equal(d.calls.filter((v) => v === 'get').length, 1)
+    game.dispose()
+    assert.equal(d.listeners(), 0)
   })
 
   test(target + ' | shipped casual game example saves and restores through selected database', async () => {
