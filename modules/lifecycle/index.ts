@@ -54,7 +54,13 @@ let current: ReturnType<typeof connect> | undefined
 /** Replay the observed visibility while at least one subscriber remains. */
 export function onForeground(listener: Listener): Release {
   const connection = (current ??= connect())
-  const entry: Listener = (shown) => listener(shown)
+  // A nested hide/show can return to the last state before this listener runs.
+  let previous: boolean | undefined
+  const entry: Listener = (shown) => {
+    if (previous === shown) return
+    previous = shown
+    listener(shown)
+  }
   connection.listeners.add(entry)
   function release() {
     if (!connection.listeners.delete(entry) || connection.listeners.size) return
@@ -62,7 +68,7 @@ export function onForeground(listener: Listener): Release {
     connection.off()
   }
   try {
-    listener(connection.visible)
+    entry(connection.visible)
   } catch (error) {
     release()
     throw error

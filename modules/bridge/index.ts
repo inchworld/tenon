@@ -31,3 +31,39 @@ export function optional<T>(read: () => T): T | undefined {
     return undefined
   }
 }
+
+/** Replay the latest host state on subscription. Nested changes supersede the current delivery. */
+export function observers<T>() {
+  const listeners = new Set<(value: T) => void>()
+  let revision = 0
+  return {
+    subscribe(fn: (value: T) => void, initial: T) {
+      const listener = (value: T) => fn(value)
+      listeners.add(listener)
+      function off() {
+        listeners.delete(listener)
+      }
+      try {
+        listener(initial)
+      } catch (error) {
+        off()
+        throw error
+      }
+      return off
+    },
+    publish(value: T) {
+      const current = ++revision
+      const errors: unknown[] = []
+      for (const listener of Array.from(listeners)) {
+        if (current !== revision) break
+        if (!listeners.has(listener)) continue
+        try {
+          listener(value)
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+      if (errors.length) throw errors[0]
+    },
+  }
+}

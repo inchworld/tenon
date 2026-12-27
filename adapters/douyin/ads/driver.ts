@@ -1,6 +1,6 @@
 import type { AdDriver, Video } from './index'
 declare const tt: { createRewardedVideoAd(o: { adUnitId: string }): Video }
-// No event identity on older hosts. Never reuse the singleton across attempts.
+// Do not create another video until the host confirms singleton destruction.
 let quarantined = false
 export const driver: AdDriver = {
   supported: () => !quarantined && typeof tt !== 'undefined' && !!tt.createRewardedVideoAd,

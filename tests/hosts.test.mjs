@@ -255,3 +255,115 @@ test('I | shared instance cannot be reassigned until destroy resolves', async ()
     assert.equal((await next).status, failure === 'success' ? 'cancelled' : 'unavailable')
   }
 })
+test('I | a reused singleton needs a fresh show after an interrupted attempt', async () => {
+  const ad = video()
+  const c = clock()
+  const use = runtime('douyin', { tt: { createRewardedVideoAd: () => ad } })
+  const ads = use('ads').createAds({ a: '1', b: '2' }, { clock: c, showFirst: true })
+  const previous = ads.showRewarded('a')
+  c.run()
+  assert.equal((await previous).status, 'timeout')
+  const gate = deferred()
+  ad.show = () => gate.promise
+  const current = ads.showRewarded('b')
+  const [close] = ad.close
+  close({ isEnded: true })
+  assert.equal((await ads.showRewarded('a')).status, 'busy')
+  gate.resolve()
+  await Promise.resolve()
+  close({ isEnded: false })
+  assert.equal((await current).status, 'cancelled')
+  const next = ads.showRewarded('a')
+  ;[...ad.close][0]({ isEnded: true })
+  assert.equal((await next).status, 'completed')
+  assert.equal(c.tasks.size, 0)
+})
+test('I | unprintable host failures settle the request and release the fullscreen lock', async () => {
+  const c = clock()
+  let ad
+  const wx = {
+    createRewardedVideoAd() {
+      if (!ad) throw Object.create(null)
+      return ad
+    },
+  }
+  const use = runtime('wechat', { wx })
+  const ads = use('ads').createAds({ a: '1' }, { clock: c })
+  const interstitial = use('interstitial').createInterstitial('2')
+  assert.equal((await ads.showRewarded('a')).status, 'error')
+  assert.equal(await interstitial.show(), 'unavailable')
+  ad = video()
+  ad.load = () => Promise.reject(Object.create(null))
+  assert.equal((await ads.showRewarded('a')).status, 'error')
+  ad = video()
+  const request = ads.showRewarded('a')
+  ;[...ad.error][0]({
+    get errCode() {
+      throw Error('unreadable error')
+    },
+  })
+  assert.equal((await request).status, 'error')
+  ad = video()
+  const malformed = ads.showRewarded('a')
+  await Promise.resolve()
+  ;[...ad.close][0]({
+    get isEnded() {
+      throw Error('unreadable close')
+    },
+  })
+  assert.equal((await malformed).status, 'error')
+  assert.equal(await interstitial.show(), 'unavailable')
+  assert.equal(ad.error.size + ad.close.size + c.tasks.size, 0)
+})
+test('I | the first close wins over reentrant callbacks and rejected asynchronous cleanup', async () => {
+  const ad = video()
+  const driver = {
+    supported: () => true,
+    create: () => ad,
+    async reset() {
+      throw Error('reset')
+    },
+  }
+  const ads = runtime()('ads').createAds({ a: '1' }, { driver, showFirst: true })
+  const pending = ads.showRewarded('a', async () => {
+    close({ isEnded: true })
+    throw Error('telemetry')
+  })
+  const [close] = ad.close
+  close({ isEnded: false })
+  assert.equal((await pending).status, 'cancelled')
+  assert.equal(ad.close.size + ad.error.size, 0)
+  await new Promise((resolve) => setImmediate(resolve))
+})
+test('I | interstitial ignores early closes and native cleanup rejections stay handled', async () => {
+  const ad = video()
+  const load = deferred()
+  ad.load = () => load.promise
+  ad.onClose = (fn) => {
+    ad.close.add(fn)
+    fn()
+  }
+  ad.destroy = async () => {
+    throw Error('destroy')
+  }
+  const wx = { createInterstitialAd: () => ad, createCustomAd: () => ad }
+  const use = runtime('wechat', { wx })
+  const interstitial = use('interstitial').createInterstitial('1')
+  const pending = interstitial.show()
+  assert.equal(await interstitial.show(), 'busy')
+  assert.equal(ad.shown, 0)
+  load.resolve()
+  await Promise.resolve()
+  assert.equal(ad.shown, 1)
+  ;[...ad.close][0]()
+  assert.equal(await pending, 'closed')
+  assert.equal(ad.close.size + ad.error.size, 0)
+  ad.onClose = (fn) => {
+    ad.close.add(fn)
+    interstitial.dispose()
+  }
+  assert.equal(await interstitial.show(), 'disposed')
+  assert.equal(ad.close.size + ad.error.size, 0)
+  use('banner').createBanner('2', { left: 0, top: 0, width: 100 }).dispose()
+  await new Promise((resolve) => setImmediate(resolve))
+})

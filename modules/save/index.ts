@@ -209,6 +209,10 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
         void background()
       })
   }
+  function stopCloudTimer() {
+    cancelCloud?.()
+    cancelCloud = undefined
+  }
   function update(patch: Partial<T>) {
     ready()
     // A store callback still sees the previous snapshot until the replacement commits.
@@ -221,12 +225,12 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
     if (same(state.data, data)) return
     state = { ...state, data, pending: !!remote }
     dirty = true
-    scheduleCloud()
+    if (!flight) scheduleCloud()
     if (!writing && (!autosaveMs || !visible)) flush()
     else scheduleLocal()
   }
 
-  // Commit locally before publishing a restored snapshot or advancing the acknowledged revision.
+  // Commit locally before publishing a restored snapshot.
   function write(next: State<T>) {
     if (writing) throw Error('Save write in progress')
     const previous = state
@@ -255,6 +259,13 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
       write(state)
       if (dirty) throw Error('Save changed during write')
     }
+  }
+  // A verified cloud revision is the base for later edits even if its local journal write fails.
+  function acknowledge(revision: number, pending: boolean) {
+    state = { ...state, revision, pending }
+    error = undefined
+    dirty = true
+    flush()
   }
   // A failed first restore has no local fallback. Keep the validated cloud snapshot for
   // an explicit retry, without retaining an abandoned load through timers or a subscription.
@@ -302,9 +313,11 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
           restore = next
           dirty = true
           flush()
+        } else if (!differs) {
+          acknowledge(result.revision, newer.upgrade)
         } else {
           accept(next)
-          if (differs) options.onRestore?.(copy(data))
+          options.onRestore?.(copy(data))
         }
       }
     } else if (state.revision) {
@@ -329,13 +342,12 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
     if (!ack.found || ack.value.version !== version || !same(ack.value.data, sent.data))
       throw Error('Unconfirmed save')
     // A second update may have arrived during the write. Never replace it with the response.
-    accept({ data: state.data, revision: ack.revision, pending: !same(state.data, sent.data) })
+    acknowledge(ack.revision, !same(state.data, sent.data))
     return true
   }
   function sync(): Promise<boolean> {
     ready(true)
-    cancelCloud?.()
-    cancelCloud = undefined
+    stopCloudTimer()
     try {
       flush()
     } catch (e) {
@@ -348,11 +360,14 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
       .then(
         (result) => {
           error = undefined
+          if (!state.pending) stopCloudTimer()
           return result
         },
         (e) => {
-          if (!restore) error = e
-          scheduleCloud()
+          if (!restore && !(dirty && e === localError)) {
+            error = e
+            scheduleCloud()
+          }
           throw e
         },
       )
@@ -373,10 +388,7 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
     if (visible === shown) return
     visible = shown
     if (!loaded || restore) return
-    if (!shown) {
-      cancelCloud?.()
-      cancelCloud = undefined
-    }
+    if (!shown) stopCloudTimer()
     // sync() flushes the local journal synchronously, even during another request.
     if (shown || dirty || state.pending) void background()
   }
@@ -402,7 +414,7 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
         }
       } else if (flight) await flight.catch(() => {})
       else if (restore) flush()
-      if (restore) throw localError
+      ready()
       return copy(state.data)
     },
     get data() {

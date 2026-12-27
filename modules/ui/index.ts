@@ -11,6 +11,14 @@ export interface Popup {
   mask?: boolean
   queue?: boolean
 }
+// Even a synchronous loader failure must advance the queue on a fresh stack.
+function loadPanel(load: Popup['load']) {
+  try {
+    return load()
+  } catch (error) {
+    return Promise.reject(error)
+  }
+}
 /** One controller per scene. A key identifies one queued, loading or visible popup. */
 export function createUI() {
   type Entry = Pick<Popup, 'key' | 'load' | 'layer' | 'mask'> & {
@@ -25,7 +33,7 @@ export function createUI() {
   async function start(entry: Entry) {
     const { load, key, layer = 'popup', mask = true } = entry
     try {
-      const panel = await load()
+      const panel = await loadPanel(load)
       if (entries.get(key) !== entry) return panel.dispose()
       let hide: Release
       try {

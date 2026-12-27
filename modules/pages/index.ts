@@ -33,6 +33,17 @@ export function createPages(parent: Node, capacity = Infinity) {
     }
     if (errors.length) throw errors[0]
   }
+  function detach(node: Node, prefab: Prefab, cached: boolean) {
+    try {
+      node.removeFromParent()
+    } catch (error) {
+      // A half-detached page is unsafe to reuse. A nested mount may already own it.
+      if (cached && active?.node !== node && cache.get(prefab) === node) evict(prefab)
+      throw error
+    } finally {
+      if (!cached) node.destroy()
+    }
+  }
   function clear(retain?: Prefab) {
     const ticket = ++revision
     if (!active) return ticket
@@ -49,13 +60,7 @@ export function createPages(parent: Node, capacity = Infinity) {
         active = undefined
         if (!unbound) cache.delete(prefab)
         const cached = cache.get(prefab) === node
-        if (node.isValid && (!cached || prefab !== retain)) {
-          try {
-            node.removeFromParent()
-          } finally {
-            if (!cached) node.destroy()
-          }
-        }
+        if (node.isValid && (!cached || prefab !== retain)) detach(node, prefab, cached)
       }
     }
     return ticket

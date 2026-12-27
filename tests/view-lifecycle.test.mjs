@@ -125,6 +125,40 @@ test('pages | disposal attempts every cached node even when the first eviction t
   pages.dispose()
 })
 
+test('pages | a failed detach discards the cached page before another mount', () => {
+  const { pages, attached, bind } = scene()
+  const first = pages.mount('a', bind, true)
+  first.removeFromParent = () => {
+    throw Error('detach failed')
+  }
+  first.destroy = () => {
+    attached.delete(first)
+    first.isValid = false
+  }
+  assert.throws(() => pages.mount('b', bind), /detach failed/)
+  assert(!first.isValid)
+  const next = pages.mount('a', bind, true)
+  assert.notEqual(next, first)
+  assert.deepEqual([...attached], [next])
+  pages.dispose()
+})
+
+test('pool | disposal from inside the factory destroys the unclaimed object once', () => {
+  const destroyed = []
+  const pool = runtime()('pool').createPool({
+    capacity: 1,
+    create() {
+      pool.dispose()
+      return { id: 1 }
+    },
+    reset() {},
+    destroy: (item) => destroyed.push(item.id),
+  })
+  assert.throws(pool.borrow, /disposed/)
+  pool.dispose()
+  assert.deepEqual(destroyed, [1])
+})
+
 test('ui | queued popup snapshots a reusable configuration including its loader and key', async () => {
   const ui = runtime()('ui').createUI()
   const calls = []
@@ -153,15 +187,41 @@ test('ui | queued popup snapshots a reusable configuration including its loader 
   assert.equal(ui.count, 0)
 })
 
-test('ui | failed panel attachment rolls back the input mask and unblocks the queue', async () => {
+test('ui | a queue of synchronous loader failures still reaches the next panel', async () => {
+  const ui = runtime()('ui').createUI()
+  const load = async () => ({ show: () => () => {}, dispose() {} })
+  await ui.open({ key: 'first', queue: true, load })
+  const failed = Array.from({ length: 5000 }, (_, i) =>
+    ui.open({
+      key: String(i),
+      queue: true,
+      load() {
+        throw Error('missing')
+      },
+    }),
+  )
+  const done = Promise.allSettled(failed)
+  const next = ui.open({ key: 'last', queue: true, load })
+  ui.close('first')
+  assert((await done).every((v) => v.status === 'rejected' && v.reason.message === 'missing'))
+  assert(await next)
+  ui.dispose()
+})
+
+function maskedPanel() {
   const destroyed = []
+  const listeners = new Map()
   class Node {
+    static EventType = { SIZE_CHANGED: 'size', ANCHOR_CHANGED: 'anchor' }
     constructor(name) {
       this.name = name
       this.isValid = true
     }
     addComponent() {
-      return { setContentSize() {} }
+      return {
+        setContentSize: (size) => (this.size = { ...size }),
+        setAnchorPoint: (anchor) => (this.anchor = { ...anchor }),
+      }
     }
     destroy() {
       this.isValid = false
@@ -173,18 +233,54 @@ test('ui | failed panel attachment rolls back the input mask and unblocks the qu
   const ui = createUI(),
     view = new TenonView()
   view.node = new Node('panel')
+  const size = { contentSize: { width: 320, height: 640 }, anchorPoint: { x: 0.5, y: 0.5 } }
   const popup = {
     isValid: true,
-    getComponent: () => ({ contentSize: {} }),
+    getComponent: () => size,
+    on: (event, fn) => listeners.set(event, fn),
+    off: (event, fn) => {
+      assert.equal(listeners.get(event), fn)
+      listeners.delete(event)
+    },
     addChild(node) {
-      if (node === view.node) throw Error('attach failed')
+      if (node !== view.node) this.mask = node
+      else if (this.fail) throw Error('attach failed')
     },
   }
-  const failed = ui.open({ key: 'a', queue: true, load: async () => view.panel({ popup }) })
+  const open = () => ui.open({ key: 'a', queue: true, load: async () => view.panel({ popup }) })
+  return { ui, open, popup, size, listeners, destroyed }
+}
+
+test('ui | the input mask tracks parent size and anchor until close', async () => {
+  const { ui, open, popup, size, listeners, destroyed } = maskedPanel()
+  assert(await open())
+  assert.deepEqual(popup.mask.size, size.contentSize)
+  assert.deepEqual(popup.mask.anchor, size.anchorPoint)
+  size.contentSize = { width: 640, height: 320 }
+  const stale = listeners.get('size')
+  stale()
+  assert.deepEqual(popup.mask.size, size.contentSize)
+  size.anchorPoint = { x: 0, y: 1 }
+  listeners.get('anchor')()
+  assert.deepEqual(popup.mask.anchor, size.anchorPoint)
+  ui.close('a')
+  size.contentSize.width = 800
+  stale()
+  assert.equal(popup.mask.size.width, 640)
+  assert.equal(listeners.size, 0)
+  assert.deepEqual(destroyed, ['Tenon input mask', 'panel'])
+  ui.dispose()
+})
+
+test('ui | failed panel attachment rolls back the input mask and unblocks the queue', async () => {
+  const { ui, open, popup, listeners, destroyed } = maskedPanel()
+  popup.fail = true
+  const failed = open()
   const next = ui.open({ key: 'b', queue: true, load: async () => ({ show: () => () => {}, dispose() {} }) })
   await assert.rejects(failed, /attach failed/)
   assert(await next)
   ui.dispose()
+  assert.equal(listeners.size, 0)
   assert.deepEqual(destroyed, ['Tenon input mask', 'panel'])
 })
 
@@ -233,4 +329,58 @@ test('asset | release all leases once when decRef fails', async () => {
   assets.dispose()
   leases.forEach((lease) => lease.release())
   assert.deepEqual(calls, ['a', 'b', 'c'])
+})
+
+test('asset | synchronous reentry shares bundle across owners and load within one owner', async () => {
+  let bundles = 0,
+    loads = 0,
+    refs = 0,
+    repeated,
+    other
+  const asset = { addRef: () => refs++, decRef: () => refs-- }
+  const bundle = {
+    load(path, type, done) {
+      loads++
+      done(null, asset)
+    },
+  }
+  const cc = {
+    assetManager: {
+      getBundle: () => null,
+      loadBundle(name, done) {
+        if (++bundles === 1) {
+          repeated = a.acquire('one', Object, name)
+          other = b.acquire('two', Object, name)
+        }
+        done(null, bundle)
+      },
+    },
+  }
+  const { createAssets } = runtime('web', { cc })('asset')
+  const a = createAssets(),
+    b = createAssets()
+  const first = a.acquire('one', Object, 'shared')
+  await Promise.all([first, repeated, other])
+  assert.deepEqual([bundles, loads, refs], [1, 2, 3])
+  a.dispose()
+  assert.equal(refs, 1)
+  b.dispose()
+  assert.equal(refs, 0)
+})
+
+test('asset | a synchronous loader failure reaches every waiter and allows retry', async () => {
+  let calls = 0,
+    nested
+  const owner = runtime()('asset').createAssets(() => {
+    if (++calls === 1) {
+      nested = owner.acquire('one', Object)
+      throw Error('load failed')
+    }
+    return Promise.resolve({ addRef() {}, decRef() {} })
+  })
+  const first = owner.acquire('one', Object)
+  await Promise.all([first, nested].map((p) => assert.rejects(p, /load failed/)))
+  await owner.acquire('one', Object)
+  assert.equal(calls, 2)
+  owner.dispose()
 })

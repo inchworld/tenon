@@ -1,5 +1,5 @@
 import { manager } from './driver'
-import { optional } from '../bridge/index'
+import { observers, optional } from '../bridge/index'
 export interface UpdateManager {
   onCheckForUpdate?(fn: (result: { hasUpdate: boolean }) => void): void
   onUpdateReady(fn: () => void): void
@@ -9,13 +9,13 @@ export interface UpdateManager {
 export type UpdateState = 'unsupported' | 'checking' | 'current' | 'downloading' | 'ready' | 'failed'
 let host: UpdateManager | undefined,
   state: UpdateState = 'unsupported'
-const clients = new Set<(s: UpdateState) => void>()
+const clients = observers<UpdateState>()
 function watch(native: UpdateManager) {
   let active = true
   function publish(value: UpdateState) {
     if (!active) return
     state = value
-    for (const fn of Array.from(clients)) if (clients.has(fn)) fn(value)
+    clients.publish(value)
   }
   state = 'checking'
   try {
@@ -37,12 +37,7 @@ export function onUpdate(fn: (s: UpdateState) => void) {
     host = optional(manager)
     if (host) watch(host)
   }
-  fn(state)
-  const client = (value: UpdateState) => fn(value)
-  clients.add(client)
-  return () => {
-    clients.delete(client)
-  }
+  return clients.subscribe(fn, state)
 }
 /** Only after user confirmation and saving progress. */
 export function applyUpdate() {

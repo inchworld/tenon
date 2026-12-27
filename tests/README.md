@@ -20,6 +20,8 @@
 
 改模块时先跑 `npm run test:runtime`，改同步工具时跑 `npm run test:cli`。也可单独执行 `node --test tests/view-lifecycle.test.mjs tests/platform-lifecycle.test.mjs` 检查页面重入、挂载失败、资源清理、后台创建存档、旧解绑和录屏超时。完整验收仍执行 `npm test`，覆盖类型检查、真实安装与升级、独立游戏回放。
 
+1.2.1 的存档故障回归可用 `node --test tests/partitions.test.mjs tests/large-save.test.mjs tests/save.test.mjs` 复验。覆盖恢复代次变化、中断后旧实例重试、清单和镜像回读异常、清理失败、同槽重入、云端确认落盘失败和真实修订冲突。浏览器回归还会在弹窗显示期间改变父层尺寸，分别在遮罩存在及移除后点击中心和四角，核对底层按钮收到 0 次和 5 次触摸。宿主替身验证录屏监听复用、广告异常与迟到事件，真机需另行核对同一广告实例复用时的事件归属。
+
 可用 `node --test tests/large-save.test.mjs tests/save.test.mjs tests/audio.test.mjs tests/viewport.test.mjs` 验证候选回读异常、首次云恢复失败重试、写入期间修改、音源停止与广告占用失败、窗口布局重入和重复通知合并。Web 正式构建还会在首次候选回读时注入一次异常，重试并重新打开核对进度。云端与小游戏宿主使用替身。
 
 存档回归还覆盖旧键与未知候选保护、分块迁移中断、同步刷新期间登记新值和混合云配置。默认校验下对含 32 KiB 未变字段的存档连续做 100 次简单更新，在刷新前检查 JSON 调用次数。自定义校验仍要验证引用隔离。

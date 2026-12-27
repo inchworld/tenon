@@ -6,17 +6,33 @@ export interface Lease<T> {
 export type AssetType<T extends Asset> = new (...args: any[]) => T
 type Loader = <T extends Asset>(bundle: string, path: string, type: AssetType<T>) => Promise<T>
 const loading = new Map<string, Promise<AssetManager.Bundle>>()
-function bundle(name: string) {
-  const cached = name === 'resources' ? resources : assetManager.getBundle(name)
-  if (cached) return Promise.resolve(cached)
-  let task = loading.get(name)
-  if (!task) {
-    task = new Promise<AssetManager.Bundle>((resolve, reject) =>
-      assetManager.loadBundle(name, (err, result) => (err ? reject(err) : resolve(result))),
-    ).finally(() => loading.delete(name))
-    loading.set(name, task)
+// Publish the promise before invoking an engine or game loader. Either may
+// synchronously request the same bundle or asset.
+function shared<T>(tasks: Map<string, Promise<T>>, key: string, start: () => Promise<T>) {
+  const pending = tasks.get(key)
+  if (pending) return pending
+  let resolve!: (value: Promise<T>) => void, reject!: (error: unknown) => void
+  const task = new Promise<T>((yes, no) => {
+    resolve = yes
+    reject = no
+  }).finally(() => tasks.delete(key))
+  tasks.set(key, task)
+  try {
+    resolve(start())
+  } catch (error) {
+    reject(error)
   }
   return task
+}
+function bundle(name: string) {
+  if (name === 'resources') return Promise.resolve(resources)
+  return shared(loading, name, () => {
+    const cached = assetManager.getBundle(name)
+    if (cached) return Promise.resolve(cached)
+    return new Promise<AssetManager.Bundle>((resolve, reject) =>
+      assetManager.loadBundle(name, (err, result) => (err ? reject(err) : resolve(result))),
+    )
+  })
 }
 const load: Loader = async (name, path, type) => {
   const b = await bundle(name)
@@ -36,12 +52,7 @@ export function createAssets(loader: Loader = load) {
       let queue = pending.get(type)
       if (!queue) pending.set(type, (queue = new Map()))
       const key = JSON.stringify([name, path])
-      let task = queue.get(key)
-      if (!task) {
-        task = loader(name, path, type).finally(() => queue.delete(key))
-        queue.set(key, task)
-      }
-      const value = (await task) as T
+      const value = (await shared(queue, key, () => loader(name, path, type))) as T
       value.addRef()
       const release = () => {
         if (live.delete(release)) value.decRef()

@@ -13,6 +13,10 @@ export function createPool<T extends object>(options: {
     borrow() {
       if (disposed) throw Error('Pool disposed')
       const item = idle.pop() ?? options.create()
+      if (disposed) {
+        options.destroy(item)
+        throw Error('Pool disposed')
+      }
       if (active.has(item)) throw Error('Factory returned active item')
       active.add(item)
       return item
