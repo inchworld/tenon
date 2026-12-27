@@ -1,7 +1,20 @@
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { api, graph, inspectGame } from './graph.mjs'
-import { expect, read, json, digest, source, stat, list, walk, write, inventory, compare } from './files.mjs'
+import {
+  pkg,
+  expect,
+  read,
+  json,
+  digest,
+  source,
+  stat,
+  list,
+  walk,
+  write,
+  inventory,
+  compare,
+} from './files.mjs'
 
 const root = 'assets/tenon',
   state = '.tenon',
@@ -24,6 +37,10 @@ function validate(files, previous, exported) {
   const ids = new Map(),
     removed = new Map(),
     serialized = []
+  function remember(map, uuid, key) {
+    if (ids.has(uuid.toLowerCase())) return
+    for (const id of [uuid, shortId(uuid), shortId(uuid, 2)]) map.set(id, key)
+  }
   function meta(file) {
     const data = json(file)
     expect(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(data.uuid), file + ': invalid UUID')
@@ -41,8 +58,7 @@ function validate(files, previous, exported) {
   }
   for (const key of Object.keys(previous)) {
     if (!key.endsWith('.meta') || files.has(key)) continue
-    const uuid = json(output(key)).uuid
-    if (!ids.has(uuid)) for (const id of [uuid, shortId(uuid), shortId(uuid, 2)]) removed.set(id, key)
+    remember(removed, json(output(key)).uuid, key)
   }
   walk(
     'assets',
@@ -54,12 +70,26 @@ function validate(files, previous, exported) {
     },
     (rel) => rel === 'tenon' || rel === 'tenon.meta',
   )
-  if (removed.size)
-    for (const file of serialized) {
-      const data = read(file)
-      for (const [id, key] of removed)
-        expect(!data.includes(id), file + ' still references ' + key + '; retain its export in ' + api)
+  if (!serialized.length) return
+  // Clean checkouts have no manifest. Match Creator reference fields against the
+  // installed scripts, including components used only by a scene or prefab.
+  const missing = new Map()
+  walk(pkg + '/modules', (file, key, folder) => {
+    if (!folder && key.endsWith('.ts.meta') && !files.has(key)) remember(missing, json(file).uuid, key)
+  })
+  if (!removed.size && !missing.size) return
+  for (const file of serialized) {
+    const data = read(file)
+    function referenced(key) {
+      throw Error(file + ' still references ' + key + '; retain its export in ' + api)
     }
+    // Preserve the broader removal check for previously generated resources.
+    for (const [id, key] of removed) if (data.includes(id)) referenced(key)
+    for (const [, id] of data.matchAll(/"__(?:type|uuid)__"\s*:\s*"([^"\\]+)"/g)) {
+      const key = missing.get(id)
+      if (key) referenced(key)
+    }
+  }
 }
 function verify(old) {
   const actual = inventory(root)
