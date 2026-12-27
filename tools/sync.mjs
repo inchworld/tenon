@@ -1,20 +1,7 @@
 import fs from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { api, graph, inspectGame } from './graph.mjs'
-import {
-  pkg,
-  expect,
-  read,
-  json,
-  digest,
-  source,
-  stat,
-  list,
-  walk,
-  write,
-  inventory,
-  compare,
-} from './files.mjs'
+import { expect, read, json, digest, source, stat, list, walk, write, inventory, compare } from './files.mjs'
 
 const root = 'assets/tenon',
   state = '.tenon',
@@ -33,7 +20,17 @@ export function shortId(uuid, keep = 5) {
   }
   return result
 }
-function validate(files, previous, exported) {
+function referenceFields(data) {
+  // Decode only Creator field and UUID characters. Keep quotes and doubled
+  // backslashes escaped so a JSON fragment inside a text value stays text.
+  if (data.includes('\\'))
+    data = data.replace(/\\(?:\\|\/|u([\da-fA-F]{4}))/g, (raw, hex) => {
+      const char = hex ? String.fromCharCode(parseInt(hex, 16)) : raw[1]
+      return /[\w+/-]/.test(char) ? char : raw
+    })
+  return data.matchAll(/"__(?:type|uuid)__"\s*:\s*"([^"\\]+)"/g)
+}
+function validate({ files, exported, scriptMetas }, previous) {
   const ids = new Map(),
     removed = new Map(),
     serialized = []
@@ -74,9 +71,7 @@ function validate(files, previous, exported) {
   // Clean checkouts have no manifest. Match Creator reference fields against the
   // installed scripts, including components used only by a scene or prefab.
   const missing = new Map()
-  walk(pkg + '/modules', (file, key, folder) => {
-    if (!folder && key.endsWith('.ts.meta') && !files.has(key)) remember(missing, json(file).uuid, key)
-  })
+  for (const [key, file] of scriptMetas()) if (!files.has(key)) remember(missing, json(file).uuid, key)
   if (!removed.size && !missing.size) return
   for (const file of serialized) {
     const data = read(file)
@@ -85,8 +80,8 @@ function validate(files, previous, exported) {
     }
     // Preserve the broader removal check for previously generated resources.
     for (const [id, key] of removed) if (data.includes(id)) referenced(key)
-    for (const [, id] of data.matchAll(/"__(?:type|uuid)__"\s*:\s*"([^"\\]+)"/g)) {
-      const key = missing.get(id)
+    for (const [, id] of referenceFields(data)) {
+      const key = removed.get(id) ?? missing.get(id)
       if (key) referenced(key)
     }
   }
@@ -157,8 +152,9 @@ export function run(target, sync = false, preview = false) {
   const last = stat(manifest) ? json(manifest) : null
   const previous = last?.files ?? {}
   verify(previous)
-  const { files, exported } = graph(target, preview)
-  validate(files, previous, exported)
+  const selection = graph(target, preview)
+  validate(selection, previous)
+  const { files } = selection
   const hashes = Object.create(null)
   for (const [key, file] of files) {
     hashes[key] = digest(file)
