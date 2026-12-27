@@ -200,6 +200,223 @@ function seed(db) {
   return slot
 }
 
+test('parts | pending changes cannot follow a fallback to a different revision', async () => {
+  for (const method of ['read', 'readAsync']) {
+    const db = memory()
+    const slot = seed(db)
+    slot.set('coins', 99)
+    db.remove(key + 'p1:2:bag%2F0')
+    const before = [...db.map]
+    await assert.rejects(async () => slot[method](pause), /changed/)
+    assert.throws(() => slot.flush(), /changed/)
+    assert(slot.dirty)
+    assert.deepEqual([...db.map], before)
+    assert.equal(balance(open(db)), 1)
+  }
+  const db = memory()
+  const slot = seed(db)
+  buy(slot, 3)
+  db.remove(key + 'p1:1:stable')
+  assert((await slot.readAsync(pause)).recovered)
+  assert(slot.flush())
+  assert.equal(balance(open(db)), 3)
+})
+
+test('parts | an interrupted writer cannot resume over a replacement save', async () => {
+  for (const failure of ['pause', 'write', 'verification']) {
+    const db = memory()
+    seed(db)
+    let once = true
+    const slot = open({
+      ...db,
+      set(k, v) {
+        if (once && k === key + 'p0:3:coins' && failure !== 'pause') {
+          once = false
+          if (failure === 'write') throw Error('quota')
+          return
+        }
+        db.set(k, v)
+      },
+    })
+    slot.set('coins', 97)
+    await assert.rejects(
+      slot.flushAsync(async () => {
+        if (failure === 'pause') throw Error('pause')
+      }),
+      /quota|verification|pause/,
+    )
+    const replacement = open(db)
+    buy(replacement, 4)
+    replacement.flush()
+    const before = [...db.map]
+    await assert.rejects(slot.readAsync(pause), /changed/)
+    assert.throws(() => slot.flush(), /changed/)
+    assert(slot.dirty)
+    assert.deepEqual([...db.map], before)
+    assert.equal(balance(open(db)), 4)
+  }
+})
+
+test('parts | interrupted publication can be confirmed without replaying a supplier', async () => {
+  for (const first of [true, false]) {
+    const db = memory()
+    if (!first) seed(db)
+    let fail = false,
+      calls = 0
+    const slot = open({
+      ...db,
+      set(k, v) {
+        db.set(k, v)
+        if (k === key + '0') fail = true
+      },
+      get(k) {
+        if (fail && k === key + '0') {
+          fail = false
+          throw Error('readback')
+        }
+        return db.get(k)
+      },
+    })
+    slot.defer('coins', () => 100 - ++calls)
+    slot.set('bag/0', 1)
+    await assert.rejects(slot.flushAsync(pause), /readback/)
+    assert(slot.dirty)
+    slot.set('extra', 42)
+    assert(slot.flush())
+    assert.equal(calls, 1)
+    assert.equal(balance(open(db)), 1)
+    assert.equal(open(db).read().value.get('extra'), 42)
+    assert.equal(db.get(key + 'pending'), null)
+  }
+})
+
+test('parts | a fallback observed while a writer is suspended stops its publication', async () => {
+  for (const method of ['read', 'readAsync']) {
+    const db = memory()
+    const slot = seed(db)
+    slot.set('extra', 42)
+    await assert.rejects(
+      slot.flushAsync(async () => {
+        db.remove(key + 'p1:2:bag%2F0')
+        await assert.rejects(async () => slot[method](pause), /changed/)
+      }),
+      /changed/,
+    )
+    assert(slot.dirty)
+    assert.throws(() => slot.flush(), /changed/)
+    assert.equal(balance(open(db)), 1)
+    assert(!open(db).read().value.has('extra'))
+  }
+})
+
+test('parts | queued edits survive a completed first mirror or cleanup with a lost reply', async () => {
+  for (const failure of ['mirror', 'cleanup']) {
+    const db = memory()
+    let once = true
+    const slot = open({
+      ...db,
+      get(k) {
+        const v = db.get(k)
+        if (once && failure === 'mirror' && k === key + '1' && v) {
+          once = false
+          throw Error('mirror')
+        }
+        return v
+      },
+      remove(k) {
+        db.remove(k)
+        if (once && failure === 'cleanup' && k === key + 'pending') {
+          once = false
+          throw Error('cleanup')
+        }
+      },
+    })
+    buy(slot, 1)
+    assert(await slot.flushAsync(async () => buy(slot, 2)))
+    assert(!once && slot.dirty)
+    assert.equal(balance(open(db)), 1)
+    assert(slot.flush())
+    assert.equal(balance(open(db)), 2)
+  }
+})
+
+test('parts | clearing an interrupted journal can be retried after a lost deletion reply', async () => {
+  const db = memory()
+  const previous = seed(db)
+  buy(previous, 3)
+  await assert.rejects(
+    previous.flushAsync(async () => {
+      throw Error('pause')
+    }),
+    /pause/,
+  )
+  let once = true
+  const slot = open({
+    ...db,
+    remove(k) {
+      db.remove(k)
+      if (once && k === key + 'pending') {
+        once = false
+        throw Error('cleanup')
+      }
+    },
+  })
+  buy(slot, 4)
+  assert.throws(() => slot.flush(), /cleanup/)
+  assert(slot.dirty)
+  assert(slot.flush())
+  assert.equal(balance(open(db)), 4)
+})
+
+test('parts | edits queued during migration survive a failed head readback', async () => {
+  const db = memory()
+  seed(db)
+  let fail = false
+  const slot = open(
+    {
+      ...db,
+      set(k, v) {
+        db.set(k, v)
+        if (k === key + '0') fail = true
+      },
+      get(k) {
+        if (fail && k === key + '0') {
+          fail = false
+          throw Error('readback')
+        }
+        return db.get(k)
+      },
+    },
+    { ...schema, version: 2, migrate: { 1: (v) => v } },
+  )
+  slot.read()
+  await assert.rejects(
+    slot.flushAsync(async () => slot.set('extra', 3)),
+    /readback/,
+  )
+  assert(slot.flush())
+  assert.equal(slot.read().value.get('extra'), 3)
+  assert.equal(balance(slot), 2)
+})
+
+test('parts | synchronous nested flush cannot preempt a running journal step', () => {
+  const db = memory()
+  const slot = seed(db)
+  let nested = false
+  slot.defer('coins', () => {
+    if (!nested) {
+      nested = true
+      slot.set('extra', 42)
+      assert.throws(() => slot.flush(), /progress/)
+    }
+    return 98
+  })
+  assert.equal(slot.flush(), false)
+  assert(slot.dirty)
+  assert(slot.flush())
+  assert.equal(open(db).read().value.get('extra'), 42)
+})
+
 test('parts | 1 MiB, only the touched page and previous outstanding mirror require I/O', async () => {
   const db = memory()
   const log = []

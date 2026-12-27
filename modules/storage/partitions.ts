@@ -90,7 +90,14 @@ export function openPartitions<T>(
   let scanRevision = 0
   let migrationPending = false
   let running: symbol | undefined
+  let stepping = false
   let conflicted = false
+  // A pending patch belongs to the exact committed snapshot it was based on.
+  // Keep that identity even while the page cache is discarded during a write.
+  type Base = { records: (string | null)[]; selected: string | null; mirror?: string }
+  let base: Base | undefined
+  let expectedJournal: string | undefined
+  let publishing: (Base & { finish: () => void }) | undefined
 
   function encode(name: string, value: unknown) {
     const raw = JSON.stringify(value)
@@ -195,20 +202,48 @@ export function openPartitions<T>(
     }
     return records
   }
+  function identity(state: ReturnType<typeof load>): Base {
+    const { records, source } = state
+    return { records, selected: source ? records[source.side] : null }
+  }
+  function verifyBase({ records, selected }: Base) {
+    if (publishing && same(publishing.records, records) && selected === publishing.selected) return publishing
+    if (
+      base &&
+      (selected !== base.selected ||
+        records[0] !== base.records[0] ||
+        (records[1] !== base.records[1] && records[1] !== base.mirror) ||
+        (records[2] !== base.records[2] && records[2] !== expectedJournal))
+    ) {
+      conflicted = true
+      throw Error(prefix + 'save changed, reopen before retry')
+    }
+  }
+  function remember(state: ReturnType<typeof load>) {
+    const next = identity(state)
+    // Setting the head may have succeeded despite a failed readback.
+    verifyBase(next)?.finish()
+    publishing = undefined
+    expectedJournal = undefined
+    cached = state
+    migrationPending = state.migrating
+    base = changes.size || migrationPending ? next : undefined
+    return state
+  }
   function current(decoded?: Map<string, T>) {
     const records = checkedRecords()
     if (!cached || decoded || cached.invalid) {
       scanRevision++
       // Keep the original manifests for conflict checks even if a page is unreadable.
       if (cached) cached.invalid = true
-      cached = load(records, decoded, cached?.source)
-      migrationPending = cached.migrating
+      return remember(load(records, decoded, cached?.source))
     }
     return cached
   }
   function stage(name: string, change: Change) {
     if (typeof name !== 'string' || !name) throw Error('Missing part name')
-    if (!changes.size) current()
+    if (conflicted) throw Error(prefix + 'save changed, reopen before retry')
+    if (!base) base = identity(current())
     changes.set(name, change)
   }
   function collect(heads: (Head | undefined)[], keys: string[]) {
@@ -223,7 +258,7 @@ export function openPartitions<T>(
     const expected = records.slice()
     function check() {
       if (token !== running) throw Error(prefix + 'save changed during write')
-      if (schema.version !== version || !same(expected, inspect())) {
+      if (conflicted || schema.version !== version || !same(expected, inspect())) {
         conflicted = true
         throw Error(prefix + 'save changed during write')
       }
@@ -231,10 +266,16 @@ export function openPartitions<T>(
     check()
     if (records[2] !== null) {
       if (!state.garbage) throw Error(prefix + 'corrupt journal')
-      collect(heads, state.garbage)
+      // A thrown remove may still have cleared the journal. Accept either outcome.
+      cached = undefined
+      expectedJournal = records[2]
       expected[2] = records[2] = null
+      collect(heads, state.garbage)
+      expectedJournal = undefined
+      cached = state
     }
     if (!changes.size && !state.migrating && !source?.recovered) return false
+    base ??= identity(state)
     if (source?.damaged.size) {
       // Restore the exact damaged bytes before retiring their only intact mirror.
       for (const ref of source.head.refs)
@@ -289,6 +330,7 @@ export function openPartitions<T>(
     check()
     if (!changed) {
       finish()
+      if (!changes.size) base = undefined
       return false
     }
     const head = { version, revision, refs }
@@ -296,6 +338,7 @@ export function openPartitions<T>(
     const keys = [...Array.from(writes.keys()), ...Array.from(retired)]
     const journal = pack(version, keys)
     cached = undefined
+    expectedJournal = journal
     write('pending', journal)
     expected[2] = journal
     yield
@@ -312,13 +355,19 @@ export function openPartitions<T>(
     }
     check()
     // No suspension between publication and cleanup. The previous head stays intact.
-    write(String(target), rawHead)
-    migrationPending = false
     expected[target] = rawHead
+    publishing = { records: expected, selected: rawHead, finish }
+    write(String(target), rawHead)
+    publishing = undefined
+    migrationPending = false
     heads[target] = head
     // The batch is now committed. Failed housekeeping is retryable and must
     // not tell a game to apply an already committed purchase a second time.
     finish()
+    // Cleanup can throw after the operation took effect. Only the exact initial
+    // mirror and this journal (or its removal) are valid for the next batch.
+    expected[2] = null
+    base = { records: expected, selected: rawHead, mirror: source ? undefined : rawHead }
     try {
       if (!source) {
         write('1', rawHead)
@@ -328,8 +377,10 @@ export function openPartitions<T>(
       collect(heads, keys)
     } catch {
       return true
+    } finally {
+      if (!changes.size) base = undefined
     }
-    expected[2] = null
+    expectedJournal = undefined
     cached = {
       records: expected,
       heads,
@@ -340,7 +391,16 @@ export function openPartitions<T>(
     }
     return true
   }
+  function advance(steps: ReturnType<typeof commit>) {
+    stepping = true
+    try {
+      return steps.next()
+    } finally {
+      stepping = false
+    }
+  }
   function snapshot(state: ReturnType<typeof load>, value: Map<string, T>): Snapshot<ReadonlyMap<string, T>> {
+    if (running) verifyBase(identity(state))
     if (!state.source) return { found: false }
     return { found: true, value, recovered: state.source.recovered, interrupted: state.records[2] !== null }
   }
@@ -370,10 +430,7 @@ export function openPartitions<T>(
         }
         check()
         // A newer read may already have discovered damage or staged a migration.
-        if (currentScan()) {
-          cached = step.value
-          migrationPending = cached.migrating
-        }
+        if (currentScan()) remember(step.value)
         return snapshot(step.value, value)
       } catch (error) {
         if (original && currentScan()) original.invalid = true
@@ -394,11 +451,12 @@ export function openPartitions<T>(
       return changes.size > 0 || migrationPending
     },
     flush() {
+      if (stepping) throw Error(prefix + 'save in progress')
       const token = (running = Symbol())
       try {
         const steps = commit(token)
-        let step = steps.next()
-        while (!step.done) step = steps.next()
+        let step = advance(steps)
+        while (!step.done) step = advance(steps)
         return step.value
       } finally {
         running = undefined
@@ -409,10 +467,10 @@ export function openPartitions<T>(
       const token = (running = Symbol())
       try {
         const steps = commit(token)
-        let step = steps.next()
+        let step = advance(steps)
         while (!step.done) {
           await pause()
-          step = steps.next()
+          step = advance(steps)
         }
         return step.value
       } finally {
