@@ -169,6 +169,111 @@ test('large save | retrying a published value only clears its draft and preserve
   }
 })
 
+function countedStorage() {
+  let parses = 0
+  const { createStorage } = runtime('web', {
+    JSON: {
+      stringify: JSON.stringify,
+      parse(raw) {
+        parses++
+        return JSON.parse(raw)
+      },
+    },
+  })('storage')
+  return { createStorage, count: () => parses }
+}
+
+test('large save | identical backup shares a version check but never a mutable value', () => {
+  const { createStorage, count } = countedStorage()
+  const db = memory()
+  db.set(key, row({ n: 1 }))
+  db.set(key + ':backup', db.get(key))
+  db.set(key + ':candidate', row({ n: 2 }))
+  for (const recover of [false, true]) {
+    let calls = 0
+    const slot = createStorage('game', db).slot('large', {
+      version: 1,
+      valid(v) {
+        if (++calls === 1 && recover) {
+          v.n = 99
+          return false
+        }
+        return v.n === 1
+      },
+    })
+    const before = count()
+    assert.deepEqual(slot.read(), { found: true, value: { n: 1 }, recovered: recover, interrupted: true })
+    assert.equal(count() - before, recover ? 2 : 1)
+  }
+})
+
+test('large save | retry revalidates matching bytes but writes only missing journal stages', async () => {
+  const { createStorage, count } = countedStorage()
+  for (const method of ['write', 'writeAsync']) {
+    for (const failure of [key + ':backup', key]) {
+      for (const changed of [false, true]) {
+        const db = memory(),
+          writes = []
+        let blocked = false,
+          valid = true
+        const slot = createStorage('game', {
+          ...db,
+          set(k, raw) {
+            if (blocked && k === failure) throw Error('quota')
+            writes.push(k)
+            db.set(k, raw)
+          },
+        }).slot('large', { version: 1, valid: (v) => valid && typeof v?.items === 'string' })
+        const items = 'a'.repeat(65536)
+        const old = { items, n: 1 },
+          next = { items, n: 2 }
+        slot.write(old)
+        blocked = true
+        await assert.rejects(async () => slot[method](next, pause), /quota/)
+        blocked = false
+        valid = false
+        writes.length = 0
+        await assert.rejects(async () => slot[method](next, pause), /invalid value/)
+        assert.deepEqual(writes, [])
+        valid = true
+        const before = count()
+        if (changed) next.n++
+        await slot[method](next, pause)
+        assert.equal(count() - before, changed ? 2 : 1)
+        assert.deepEqual(writes, [
+          ...(changed ? [key + ':candidate'] : []),
+          ...(failure === key ? [] : [key + ':backup']),
+          key,
+        ])
+        assert.equal(db.get(key), row(next))
+        assert.equal(db.get(key + ':backup'), row(old))
+        assert.equal(db.get(key + ':candidate'), null)
+      }
+    }
+  }
+})
+
+test('large save | reused candidate and backup must still match after validation', () => {
+  for (const suffix of [':candidate', ':backup']) {
+    const db = memory()
+    let change = false
+    const slot = open(db, {
+      version: 1,
+      valid(n) {
+        if (change) db.set(key + suffix, row(3, 2))
+        return Number.isSafeInteger(n)
+      },
+    })
+    slot.write(1)
+    db.set(key + ':backup', row(1))
+    db.set(key + ':candidate', row(2))
+    change = true
+    assert.throws(() => slot.write(2), /verification failed/)
+    assert.equal(db.get(key + suffix), row(3, 2))
+    assert.equal(db.get(key), row(1))
+  }
+})
+
 test('large save | store and supplier callbacks cannot nest writes inside a journal step', async () => {
   for (const method of ['flush', 'flushAsync']) {
     const db = memory()

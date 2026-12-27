@@ -109,8 +109,9 @@ export function createStorage(gameId: string, store: Store = driver) {
     type Records = ReturnType<typeof inspect>
     function current({ active, previous, draft, legacy }: Records) {
       const primary = decode(active)
-      // Even a healthy active record must not hide a future-version backup.
-      const fallback = previous === checkedBackup ? undefined : decode(previous)
+      // A failed publish can leave identical records. The primary already checked
+      // their version, but a fallback must still get a fresh value for validation.
+      const fallback = previous === checkedBackup || previous === active ? undefined : decode(previous)
       checkedBackup = previous
       for (let i = 0; i < 2; i++) {
         const row = i ? (fallback === undefined ? decode(previous) : fallback) : primary
@@ -138,8 +139,10 @@ export function createStorage(gameId: string, store: Store = driver) {
         throw Error(key + ': interrupted first write, inspect candidate')
       return null
     }
-    function verified(k: string, raw: string, initial?: Records) {
-      store.set(k, raw)
+    function verified(k: string, raw: string, existing?: string | null, initial?: Records) {
+      // A failed publish may have already staged these bytes. Still check them here,
+      // even after a synchronous validator or another journal step ran.
+      if (existing !== raw) store.set(k, raw)
       // A thrown get leaves the outcome unknown. A definite mismatch grants no ownership.
       const prior = first
       if (initial) first = { raw, legacy: initial.legacy, legacyKey: schema.legacy?.key, publishing: false }
@@ -150,27 +153,31 @@ export function createStorage(gameId: string, store: Store = driver) {
     }
     type Previous = { raw: string; recovered: boolean } | null
     const encode = (value: T) => JSON.stringify({ version: schema.version, value })
-    function validate(raw: string) {
+    function validate(raw: string, draft: string | null) {
+      // A different candidate still needs its own future-version check.
+      if (draft !== raw) decode(draft)
       const row = decode(raw)
       if (!row || !schema.valid(row.value)) throw Error(key + ': invalid value')
     }
     // Both paths run exactly the same journal. Yield only at verified boundaries.
     function* commit(raw: string, state: Records, old: Previous) {
-      decode(state.draft)
       if (old?.raw === raw && !old.recovered && (state.draft === null || state.draft === raw)) {
         // Publication succeeded even if cleanup failed. Keep the previous generation as backup.
-        if (state.draft !== null) store.remove(pending)
+        if (state.draft !== null) {
+          decode(state.draft)
+          store.remove(pending)
+        }
         return
       }
-      validate(raw)
+      validate(raw, state.draft)
       yield
-      if (old || state.draft !== raw) verified(pending, raw, old ? undefined : state)
+      if (old || state.draft !== raw) verified(pending, raw, state.draft, old ? undefined : state)
       state.draft = raw
       // A pristine slot has no committed fallback. Never suspend it with only a candidate.
       if (old) yield
       else if (first) first.publishing = true
       if (old && !old.recovered) {
-        verified(backup, old.raw)
+        verified(backup, old.raw, state.previous)
         state.previous = checkedBackup = old.raw
         yield
       }
