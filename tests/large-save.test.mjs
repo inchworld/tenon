@@ -137,6 +137,91 @@ test('large save | interrupted storage operations leave the same records as sync
   }
 })
 
+test('large save | retrying a published value only clears its draft and preserves the backup', async () => {
+  for (const method of ['write', 'writeAsync']) {
+    const db = memory()
+    open(db).write(1)
+    let writes = 0,
+      blocked = true
+    const slot = open({
+      ...db,
+      set(k, v) {
+        writes++
+        db.set(k, v)
+      },
+      remove(k) {
+        if (blocked) throw Error('cleanup')
+        db.remove(k)
+      },
+    })
+    await assert.rejects(async () => slot[method](2, pause), /cleanup/)
+    assert.equal(slot.read().value, 2)
+    assert.equal(db.get(key + ':candidate'), row(2))
+    blocked = false
+    writes = 0
+    await slot[method](2, pause)
+    assert.equal(writes, 0)
+    assert.equal(db.get(key + ':candidate'), null)
+    assert.equal(db.get(key + ':backup'), row(1))
+    db.set(key + ':candidate', row(2, 3))
+    await assert.rejects(async () => slot[method](2, pause), /future/)
+    assert.equal(db.get(key + ':candidate'), row(2, 3))
+  }
+})
+
+test('large save | store and supplier callbacks cannot nest writes inside a journal step', async () => {
+  for (const method of ['flush', 'flushAsync']) {
+    const db = memory()
+    open(db).write(1)
+    let attempts = 0
+    const slot = open({
+      ...db,
+      set(k, v) {
+        db.set(k, v)
+        if (k !== key + ':backup' || attempts) return
+        attempts++
+        assert.throws(() => slot.write(3), /in progress/)
+        slot.defer(() => 4)
+      },
+    })
+    slot.defer(() => {
+      assert.equal(slot.read().value, 1)
+      assert.throws(() => slot.write(5), /in progress/)
+      return 2
+    })
+    assert(await slot[method](pause))
+    assert.equal(attempts, 1)
+    assert.equal(slot.read().value, 2)
+    assert(slot.dirty)
+    assert(slot.flush())
+    assert.equal(slot.read().value, 4)
+    assert(!slot.dirty)
+  }
+})
+
+test('large save | migration callbacks cannot replace a slot during its read-time commit', () => {
+  const db = memory()
+  open(db).write(1)
+  let nested = false
+  const slot = open(db, {
+    ...schema,
+    version: 2,
+    migrate: {
+      1(value) {
+        if (!nested) {
+          nested = true
+          assert.throws(() => slot.write(99), /in progress/)
+        }
+        return value + 1
+      },
+    },
+  })
+  assert.equal(slot.read().value, 2)
+  assert.equal(db.get(key + ':backup'), row(1))
+  slot.write(3)
+  assert.equal(slot.read().value, 3)
+})
+
 test('large save | verify every write and preserve interrupted drafts on readback failure', async () => {
   for (const suffix of [':candidate', ':backup', '']) {
     const db = memory()

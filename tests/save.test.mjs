@@ -821,6 +821,115 @@ for (const target of ['wechat', 'douyin']) {
     assert(!d.listeners() && !d.timer.tasks.size)
   })
 
+  test(target + ' | a disposed save cannot finish loading default progress', async () => {
+    const d = device(target, [{ ...document(7), owner: 'A' }])
+    const gate = deferred()
+    d.hooks.read = () => gate.promise
+    const save = d.open()
+    const initial = save.load()
+    const concurrent = save.load()
+    save.dispose()
+    gate.resolve()
+    await Promise.all([initial, concurrent].map((p) => assert.rejects(p, /disposed/)))
+    assert.equal(d.store.map.size, 0)
+    assert(!d.listeners() && !d.timer.tasks.size)
+  })
+
+  test(target + ' | edits consumed by an active sync leave no redundant cloud timer', async () => {
+    const world = [],
+      d = device(target, world),
+      save = d.open()
+    await save.load()
+    const gate = deferred()
+    d.hooks.read = () => gate.promise
+    const syncing = save.sync()
+    await tick()
+    save.update({ level: 2 })
+    gate.resolve()
+    await syncing
+    assert.equal(JSON.parse(world[0].payload).data.level, 2)
+    assert(!save.pending && !save.dirty)
+    assert.equal(d.timer.tasks.size, 0)
+    save.dispose()
+  })
+
+  test(target + ' | a verified upload survives a failed local acknowledgement and a later edit', async () => {
+    const world = [],
+      d = device(target, world)
+    let blocked = true
+    const save = d.open({
+      store: {
+        ...d.store,
+        set(k, v) {
+          if (blocked && JSON.parse(v).value.revision) throw Error('quota')
+          d.store.set(k, v)
+        },
+      },
+    })
+    await save.load()
+    save.update({ level: 2 })
+    await assert.rejects(save.sync(), /quota/)
+    assert.equal(world[0].revision, 1)
+    assert(save.dirty && !save.pending)
+    assert.equal(d.timer.tasks.size, 1)
+    save.update({ level: 3 })
+    blocked = false
+    await save.sync()
+    assert.equal(world[0].revision, 2)
+    assert.equal(JSON.parse(world[0].payload).data.level, 3)
+    assert(!save.pending && !save.dirty)
+    assert.equal(save.error, undefined)
+    assert.equal(d.timer.tasks.size, 0)
+
+    // An acknowledgement only covers the revision returned by our write.
+    save.update({ level: 4 })
+    d.hooks.after = () => {
+      blocked = true
+    }
+    await assert.rejects(save.sync(), /quota/)
+    assert.equal(world[0].revision, 3)
+    save.update({ level: 5 })
+    blocked = false
+    Object.assign(world[0], document(9, 4))
+    await assert.rejects(save.sync(), /conflict/)
+    assert.equal(save.conflict.level, 9)
+    assert.equal(save.get('level'), 5)
+    save.dispose()
+  })
+
+  test(target + ' | a read confirming a lost reply retries only the local acknowledgement', async () => {
+    const world = [],
+      d = device(target, world)
+    let blocked = true
+    const save = d.open({
+      store: {
+        ...d.store,
+        set(k, v) {
+          if (blocked && JSON.parse(v).value.revision) throw Error('quota')
+          d.store.set(k, v)
+        },
+      },
+    })
+    await save.load()
+    d.hooks.after = () => {
+      throw Error('lost reply')
+    }
+    save.update({ level: 2 })
+    await assert.rejects(save.sync(), /lost reply/)
+    assert(save.pending)
+    await assert.rejects(save.sync(), /quota/)
+    assert(save.dirty && !save.pending)
+    const calls = d.calls.length
+    blocked = false
+    d.timer.run()
+    await tick()
+    assert.equal(d.calls.length, calls)
+    assert.equal(save.error, undefined)
+    assert(!save.dirty && !save.pending)
+    assert.equal(d.timer.tasks.size, 0)
+    save.dispose()
+  })
+
   test(target + ' | ambiguous acknowledgements retry by reading before writing', async () => {
     const world = [],
       d = device(target, world),
@@ -857,6 +966,7 @@ for (const target of ['wechat', 'douyin']) {
     await first
     assert.equal(save.data.level, 3)
     assert(save.pending)
+    assert.equal(d.timer.tasks.size, 1)
     assert.equal(JSON.parse(world[0].payload).data.level, 2)
     await save.sync()
     assert.equal(JSON.parse(world[0].payload).data.level, 3)

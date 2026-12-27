@@ -67,6 +67,17 @@ export function createStorage(gameId: string, store: Store = driver) {
     let first: { raw: string; legacy: string | null; legacyKey?: string; publishing: boolean } | undefined
     let queued: { snapshot: () => T } | undefined
     let inFlight: symbol | undefined
+    let busy = false
+    // Hold the slot only during synchronous work. A pause still permits a foreground flush.
+    function exclusive<R>(run: () => R): R {
+      if (busy) throw Error(key + ': save in progress')
+      busy = true
+      try {
+        return run()
+      } finally {
+        busy = false
+      }
+    }
     function inspect() {
       if (cacheVersion !== schema.version) {
         verifiedActive = checkedBackup = null
@@ -146,7 +157,11 @@ export function createStorage(gameId: string, store: Store = driver) {
     // Both paths run exactly the same journal. Yield only at verified boundaries.
     function* commit(raw: string, state: Records, old: Previous) {
       decode(state.draft)
-      if (old?.raw === raw && !old.recovered && state.draft === null) return
+      if (old?.raw === raw && !old.recovered && (state.draft === null || state.draft === raw)) {
+        // Publication succeeded even if cleanup failed. Keep the previous generation as backup.
+        if (state.draft !== null) store.remove(pending)
+        return
+      }
       validate(raw)
       yield
       if (old || state.draft !== raw) verified(pending, raw, old ? undefined : state)
@@ -194,21 +209,23 @@ export function createStorage(gameId: string, store: Store = driver) {
         : (resolve(state)?.old ?? null)
     }
     function saveNow(snapshot: () => T) {
-      const job = queued
-      const value = snapshot()
-      const state = inspect()
-      commitNow(value, state, prior(state))
-      if (job === queued) queued = undefined
+      exclusive(() => {
+        const job = queued
+        const value = snapshot()
+        const state = inspect()
+        commitNow(value, state, prior(state))
+        if (job === queued) queued = undefined
+      })
     }
     async function saveAsync(snapshot: () => T, pause: () => Promise<void> = nextFrame) {
-      if (inFlight) throw Error(key + ': save in progress')
+      if (inFlight || busy) throw Error(key + ': save in progress')
       const token = (inFlight = Symbol())
       const job = queued
       const version = schema.version
       try {
-        const state = inspect()
-        const raw = encode(snapshot())
-        function checkpoint() {
+        const { state, raw } = exclusive(() => ({ state: inspect(), raw: encode(snapshot()) }))
+        let steps: ReturnType<typeof commit> | undefined
+        function advance() {
           const now = inspect()
           if (
             token !== inFlight ||
@@ -219,33 +236,36 @@ export function createStorage(gameId: string, store: Store = driver) {
             now.legacy !== state.legacy
           )
             throw Error(key + ': save changed during asynchronous write')
+          steps ??= commit(raw, state, prior(state))
+          return steps.next().done
         }
-        await pause()
-        checkpoint()
-        const steps = commit(raw, state, prior(state))
-        while (!steps.next().done) {
+        do {
           await pause()
-          checkpoint()
-        }
+        } while (!exclusive(advance))
         if (job === queued) queued = undefined
       } finally {
         if (token === inFlight) inFlight = undefined
       }
     }
+    function read(nested: boolean): Snapshot<T> {
+      const state = inspect()
+      const saved = resolve(state)
+      if (!saved) return { found: false }
+      const { old, value } = saved
+      if (old?.version !== schema.version) {
+        if (nested) throw Error(key + ': save in progress')
+        commitNow(value, state, old)
+      } else if (!old.recovered) verifiedActive = old.raw
+      return {
+        found: true,
+        value,
+        recovered: old?.recovered ?? false,
+        interrupted: old?.interrupted ?? false,
+      }
+    }
     return {
-      read(): Snapshot<T> {
-        const state = inspect()
-        const saved = resolve(state)
-        if (!saved) return { found: false }
-        const { old, value } = saved
-        if (old?.version !== schema.version) commitNow(value, state, old)
-        else if (!old.recovered) verifiedActive = old.raw
-        return {
-          found: true,
-          value,
-          recovered: old?.recovered ?? false,
-          interrupted: old?.interrupted ?? false,
-        }
+      read() {
+        return busy ? read(true) : exclusive(() => read(false))
       },
       /** Validate any previous format before replacing it, even without a prior read. */
       write(value: T) {
