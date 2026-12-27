@@ -86,6 +86,7 @@ export function openPartitions<T>(
   const same = (a: (string | null)[], b: (string | null)[]) => a.every((v, i) => v === b[i])
   const changes = new Map<string, Change>()
   let cached: ReturnType<typeof load> | undefined
+  let migrationPending = false
   let running: symbol | undefined
   let conflicted = false
 
@@ -167,7 +168,10 @@ export function openPartitions<T>(
       cached = undefined
     }
     if (decoded) cached = undefined
-    if (!cached) cached = load(records, decoded)
+    if (!cached) {
+      cached = load(records, decoded)
+      migrationPending = cached.migrating
+    }
     return cached
   }
   function stage(name: string, change: Change) {
@@ -277,6 +281,7 @@ export function openPartitions<T>(
     check()
     // No suspension between publication and cleanup. The previous head stays intact.
     write(String(target), rawHead)
+    migrationPending = false
     expected[target] = rawHead
     heads[target] = head
     // The batch is now committed. Failed housekeeping is retryable and must
@@ -321,7 +326,7 @@ export function openPartitions<T>(
       stage(name, { raw: null })
     },
     get dirty() {
-      return changes.size > 0 || !!cached?.migrating
+      return changes.size > 0 || migrationPending
     },
     flush() {
       const token = (running = Symbol())

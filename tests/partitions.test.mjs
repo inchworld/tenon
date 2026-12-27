@@ -232,6 +232,39 @@ test('parts | migration is explicit, validates, batches renames and keeps the pr
   assert.equal(db.map.size, 6)
 })
 
+test('parts | migration stays dirty until a verified head publishes, including on cleanup failure', async () => {
+  const db = memory()
+  seed(db)
+  const format = { ...schema, version: 2, migrate: { 1: (old) => new Map([['total', old.get('bag/0')]]) } }
+  const slot = open(
+    {
+      ...db,
+      remove(k) {
+        if (JSON.parse(db.get(key + '0')).version === 2) throw Error('cleanup')
+        db.remove(k)
+      },
+    },
+    format,
+  )
+  assert.equal(slot.read().value.get('total'), 2)
+  assert(slot.dirty)
+  await assert.rejects(
+    slot.flushAsync(async () => {
+      assert(db.get(key + 'pending'))
+      assert(slot.dirty)
+      throw Error('paused')
+    }),
+    /paused/,
+  )
+  assert(slot.dirty)
+  assert.equal(JSON.parse(db.get(key + '0')).version, 1)
+  assert.equal(JSON.parse(db.get(key + '1')).version, 1)
+  assert(slot.flush())
+  assert(!slot.dirty)
+  assert(db.get(key + 'pending'))
+  assert.equal(open(db, format).read().value.get('total'), 2)
+})
+
 test('parts | newer requests survive awaits, overlapping flushes reject, hide preempts async', async () => {
   const db = memory()
   const slot = seed(db)

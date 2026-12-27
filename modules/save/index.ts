@@ -29,6 +29,36 @@ type Payload = { version: number; data: unknown }
 function copy<T>(value: T): T {
   return JSON.parse(JSON.stringify(value))
 }
+// Only these patches have exactly the same values and keys after a JSON round trip.
+function primitivePatch(patch: object) {
+  return (
+    !Object.getOwnPropertySymbols(patch).length &&
+    Object.values(patch).every(
+      (v) =>
+        v === null ||
+        typeof v === 'string' ||
+        typeof v === 'boolean' ||
+        (Number.isFinite(v) && !Object.is(v, -0)),
+    )
+  )
+}
+// A spread from an older config can leave both transports' fields on a typed object.
+// Select once, before constructing either the local namespace or the remote client.
+function cloudConfig(input: GameSaveOptions<object>['cloud']): CloudConfig | DatabaseConfig | undefined {
+  if (!input || previewBuild || platform.target === 'web') return
+  if (input.mode === 'server') {
+    if ('collection' in input) throw Error('Invalid server cloud configuration: remove collection')
+    return { env: input.env, service: input.service, path: input.path }
+  }
+  if (
+    (input.mode !== undefined && input.mode !== 'database') ||
+    !('collection' in input) ||
+    'service' in input ||
+    'path' in input
+  )
+    throw Error('Invalid database cloud configuration: use env and collection only')
+  return { env: input.env, collection: input.collection }
+}
 // Database round trips may reorder object keys. Array positions remain meaningful.
 function same(a: unknown, b: unknown): boolean {
   if (a === b) return true
@@ -72,7 +102,7 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
     })
   }
   if (!valid(defaults)) throw Error('Invalid defaults')
-  const config = !previewBuild && platform.target !== 'web' ? options.cloud : undefined
+  const config = cloudConfig(options.cloud)
   const remote =
     config &&
     createCloudSave(
@@ -95,7 +125,12 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
     migrations[Number(from)] = (v) => {
       if (!record(v) || !revision(v.revision) || typeof v.pending !== 'boolean')
         throw Error('Invalid local save')
-      return { data: step(v.data), revision: v.revision, pending: !!remote }
+      const data = step(v.data)
+      return {
+        data: Number(from) + 1 === version && record(data) ? copy(data) : data,
+        revision: v.revision,
+        pending: !!remote,
+      }
     }
   }
   const slot = createStorage(gameId, options.store).slot<State<T>>(localKey, {
@@ -112,8 +147,9 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
       if (!step) throw Error('Missing cloud migration from ' + v)
       data = step(data)
     }
-    if (!valid(data)) throw Error('Invalid cloud save')
-    return data
+    const snapshot = record(data) ? copy(data) : data
+    if (!valid(snapshot)) throw Error('Invalid cloud save')
+    return snapshot
   }
 
   const scope = createScope(options.clock)
@@ -126,13 +162,14 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
   let conflict: { data: T; revision: number; upgrade: boolean } | undefined
   let error: unknown
   let localError: unknown
+  let retryMs = 0
   function ready() {
     if (scope.disposed) throw Error('Save disposed')
     if (!loaded) throw Error('Load save first')
   }
   function scheduleLocal() {
     if (dirty && visible && !cancelLocal && !scope.disposed)
-      cancelLocal = scope.after(autosaveMs || 250, () => {
+      cancelLocal = scope.after(Math.max(autosaveMs || 250, retryMs), () => {
         try {
           flush()
         } catch (e) {
@@ -148,10 +185,12 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
     try {
       slot.write(state)
       localError = undefined
+      retryMs = 0
       dirty = false
       return true
     } catch (e) {
       localError = e
+      retryMs = Math.min(60000, retryMs ? retryMs * 2 : 1000)
       throw e
     } finally {
       scheduleLocal()
@@ -159,14 +198,17 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
   }
   function scheduleCloud() {
     if (remote && visible && !scope.disposed && !conflict && !cancelCloud)
-      cancelCloud = scope.after(syncIntervalMs, () => {
+      cancelCloud = scope.after(Math.max(syncIntervalMs, retryMs), () => {
         cancelCloud = undefined
         void background()
       })
   }
   function update(patch: Partial<T>) {
     ready()
-    const data = copy({ ...state.data, ...patch })
+    // Evaluate getters once. Only the default validator may share untouched, private branches.
+    const delta = { ...patch }
+    const merged = { ...state.data, ...delta }
+    const data = !options.valid && primitivePatch(delta) ? merged : copy(merged)
     if (!valid(data)) throw Error('Invalid save update')
     if (same(state.data, data)) return
     state = { ...state, data, pending: !!remote }
@@ -180,6 +222,7 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
   function accept(next: State<T>) {
     slot.write(next)
     localError = undefined
+    retryMs = 0
     state = next
     dirty = false
     cancelLocal?.()
@@ -269,6 +312,7 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
   function visibility(shown: boolean) {
     if (visible === shown) return
     visible = shown
+    if (!loaded) return
     if (!shown) {
       cancelCloud?.()
       cancelCloud = undefined
@@ -281,9 +325,9 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
       if (scope.disposed) throw Error('Save disposed')
       if (!loaded) {
         const saved = slot.read()
+        if (platform.supports('lifecycle')) scope.own(onForeground(visibility))
         if (saved.found) state = saved.value
         loaded = true
-        if (platform.supports('lifecycle')) scope.own(onForeground(visibility))
         if (remote) {
           const initial = background()
           // Existing players can resume immediately even when the network is slow.

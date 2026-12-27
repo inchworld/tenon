@@ -10,11 +10,15 @@
 
 ## 启动和复访
 
+`onForeground` 只要还有订阅者，就会向新订阅者回放最近观察到的前后台状态。最后一次解绑会移除宿主监听。小游戏首次订阅且没有历史状态时默认前台。希望跨场景跟踪可见性时，在应用入口持有订阅，退出时一起释放。
+
 启动时订阅 onEntry。launchOptions 保留冷启动来源，currentEntry 读取最近一次前台参数。分享参数在 query。Tenon 的抖音构建在 game.js 开头监听 onShow，保存场景脚本加载前到达的事件。仅使用 Creator 面板构建会跳过这一步。
 
 按[抖音侧边栏指南](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/Introduction-for-tech)，先用 hasSidebar 检查入口，点击后调用 openSidebar。只有最新启动参数包含 homepage 和 sidebar_card 时 fromSidebar 才成立。游戏负责入口、奖励资格和防重复。开发者工具可模拟场景 021036，真机再查冷启动和热返回。
 
 ## 广告、录屏和榜单
+
+录屏停止超时或失败后，如果还没收到宿主的结束事件，再次使用同一录屏管理器会抛出 `busy`。请保持分享按钮不可用，等下一次用户操作再尝试。宿主一直不返回终止事件时，本次进程内该管理器可能持续不可用。
 
 - 两端分别配置广告单元。微信默认使用 [createCustomAd](https://developers.weixin.qq.com/minigame/dev/api/ad/wx.createCustomAd.html) 原生模板，旧广告位显式传 legacy=true。抖音使用 [Banner](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/ad/banner-ad) 和 [插屏](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/ad/interstitial-ad)。Banner 可 show、hide 和 dispose。插屏返回 closed 只表示关闭，只有激励视频 completed 才进入奖励判断。全屏广告期间按需调用 audio.holdForAd，在 finally 中释放。
 - 用户操作后启动 recordGame，录制 5 至 300 秒。stop 或自动结束后从 done 取 clip。用户再次点击时调用 clip.share。[抖音录屏](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/guide/open-ability/forward/video) 使用本次 videoPath。[微信回放按钮](https://developers.weixin.qq.com/minigame/dev/api/game-recorder/wx.createGameRecorderShareButton.html) 需要传 button 坐标，展示按钮后仍需用户点击，退出时调用返回值的 hide。仅保留最近一次回放，分享片段最多 60 秒。
@@ -36,6 +40,8 @@ Node 服务器按游戏选用[微信换码](../adapters/wechat/login/session.cjs
 按平台后台定义事件和字段，获得同意后再调用 reportEvent。返回 true 表示调用已发出。微信使用 [reportEvent](https://developers.weixin.qq.com/minigame/dev/api/data-analysis/wx.reportEvent.html)，抖音使用 [reportAnalytics](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/api/javascript-api/data-analysis/tt-report-analytics)。启动时订阅 onUpdate，收到 ready 并保存进度、确认重启后再调用 applyUpdate。参考 [抖音更新机制](https://developer.open-douyin.com/docs/resource/zh-CN/mini-game/develop/framework/runtime/update-mechanism) 和 [微信小游戏官方声明](https://github.com/wechat-miniprogram/minigame-api-typings)。
 
 ## 官方云数据库直连
+
+每次选择一种配置。直连使用 `{ mode: 'database', env, collection }`，服务端使用 `{ mode: 'server', env, service, path }`，其中 `path` 可省略。切换模式时创建新的配置对象，避免把旧模式字段带入。微信和抖音正式构建的 `createGameSave` 会在读写前拒绝混合配置。旧版没有指定 `mode` 的 `{ env, collection }` 仍可使用。
 
 [openProgress](autosave.ts) 使用 `createGameSave` 和 `platform`，把这两个名字分别从 `./tenon/save/index` 和 `./tenon/platform/index` 导出到游戏入口。调用 `await openProgress(gameId, profile, { wechat: wechatEnv, douyin: douyinEnv })`，传入已开通的公开环境 ID。省略某端的 ID 时该端只使用本地存档。Web 和 Tenon 预览构建只使用本地副本。不要把密钥、访问令牌或管理员凭据放入客户端。
 

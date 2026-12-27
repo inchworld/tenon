@@ -1,4 +1,5 @@
 import type { Recorder } from './index'
+import { createScope } from '../core/index'
 type Listener = (event: { duration?: number }) => void
 interface Native {
   on(name: string, fn: Listener): void
@@ -12,10 +13,11 @@ declare const wx: {
   createGameRecorderShareButton?(options: object): { show(): void; hide(): void }
 }
 let revision = 0
-export function recorder(): Recorder | undefined {
+export function recorder(): (Recorder & { identity: object }) | undefined {
   const native = typeof wx !== 'undefined' ? wx.getGameRecorder?.() : undefined
   if (!native || native.isFrameSupported?.() === false) return
   return {
+    identity: native,
     start(duration, done, fail) {
       const current = ++revision
       const stop: Listener = ({ duration: ms }) => {
@@ -34,19 +36,18 @@ export function recorder(): Recorder | undefined {
           },
         })
       }
-      const release = () => {
-        native.off('stop', stop)
-        native.off('error', fail)
-        native.off('abort', fail)
-      }
+      const scope = createScope()
       try {
+        scope.own(() => native.off('stop', stop))
         native.on('stop', stop)
+        scope.own(() => native.off('error', fail))
         native.on('error', fail)
+        scope.own(() => native.off('abort', fail))
         native.on('abort', fail)
         void Promise.resolve(native.start({ duration })).catch(fail)
-        return release
+        return scope.dispose
       } catch (e) {
-        release()
+        scope.dispose()
         throw e
       }
     },

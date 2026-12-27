@@ -1,4 +1,5 @@
 import type { Entry } from './index'
+import { optional } from '../bridge/index'
 declare const wx: {
   getLaunchOptionsSync?(): Entry
   getEnterOptionsSync?(): Entry
@@ -12,6 +13,12 @@ export function read(cold: boolean) {
 }
 export function listen(cb: (entry: Entry) => void) {
   if (typeof wx === 'undefined' || !wx.onShow) return () => {}
-  wx.onShow(cb)
-  return () => wx.offShow?.(cb)
+  const off = () => wx.offShow?.(cb)
+  try {
+    wx.onShow(cb)
+    return off
+  } catch (error) {
+    optional(off)
+    throw error
+  }
 }

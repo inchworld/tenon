@@ -1,5 +1,6 @@
 import type { Recorder } from './index'
 import { invoke, type Callbacks } from '../bridge/index'
+import { createScope } from '../core/index'
 type Stop = (e: { videoPath: string }) => void
 type Fail = (e: unknown) => void
 declare const tt: {
@@ -21,10 +22,11 @@ declare const tt: {
     },
   ): void
 }
-export function recorder(): Recorder | undefined {
+export function recorder(): (Recorder & { identity: object }) | undefined {
   const native = typeof tt !== 'undefined' ? tt.getGameRecorderManager?.() : undefined
   if (!native) return
   return {
+    identity: native,
     start(duration, done, fail) {
       const stop: Stop = ({ videoPath }) => {
         if (!videoPath) return fail(Error('Missing video'))
@@ -48,17 +50,16 @@ export function recorder(): Recorder | undefined {
           },
         })
       }
-      const release = () => {
-        native.offStop?.(stop)
-        native.offError?.(fail)
-      }
+      const scope = createScope()
       try {
+        scope.own(() => native.offStop?.(stop))
         native.onStop(stop)
+        scope.own(() => native.offError?.(fail))
         native.onError(fail)
         native.start({ duration })
-        return release
+        return scope.dispose
       } catch (e) {
-        release()
+        scope.dispose()
         throw e
       }
     },

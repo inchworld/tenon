@@ -26,6 +26,7 @@ export async function openProgress(
         typeof v.sound === 'boolean'
       )
     },
+    // Build each transport's configuration separately when switching modes.
     cloud: env ? { mode: 'database', env, collection: 'saves' } : undefined,
     onError,
   })
@@ -45,7 +46,7 @@ export async function openProgress(
         onError(error)
       }
     },
-    // Call once, only after a confirmed full view.
+    // Call once after a confirmed full view. On a write error retry save.flush(), never grant twice.
     grantHints() {
       save.update({ hints: save.data.hints + 3 })
       save.flush()

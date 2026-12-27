@@ -1,4 +1,5 @@
 import type { Entry } from './index'
+import { optional } from '../bridge/index'
 declare const tt: {
   getLaunchOptionsSync?(): Entry
   getEnterOptionsSync?(): Entry
@@ -22,6 +23,12 @@ export function listen(cb: (entry: Entry) => void) {
     }
   }
   if (typeof tt === 'undefined' || !tt.onShow) return () => {}
-  tt.onShow(cb)
-  return () => tt.offShow?.(cb)
+  const off = () => tt.offShow?.(cb)
+  try {
+    tt.onShow(cb)
+    return off
+  } catch (error) {
+    optional(off)
+    throw error
+  }
 }

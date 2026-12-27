@@ -13,14 +13,20 @@ export interface Recorder {
   stop(): void | Promise<unknown>
 }
 let active = false
+// Native events have no request ID. A timeout can settle the caller while the
+// same manager still owes its terminal event. Other managers remain usable.
+const waiting = new WeakSet<object>()
 /** Start on a user gesture. A second recording invalidates the previous native replay. */
 export function recordGame(seconds = 30) {
   if (!Number.isInteger(seconds) || seconds < 5 || seconds > 300)
     throw RangeError('Recording must be 5..300 seconds')
   if (active) throw Error('busy')
-  const host: Recorder | undefined = recorder()
+  const host = recorder()
   if (!host) throw Error('unsupported')
-  const scope = createScope()
+  const { identity } = host
+  if (waiting.has(identity)) throw Error('busy')
+  const scope = createScope(),
+    listeners = createScope()
   let stopping = false
   active = true
   let finish!: (clip?: Replay, error?: unknown) => void
@@ -32,6 +38,12 @@ export function recordGame(seconds = 30) {
       resolve(clip ? { clip } : { error: error ?? Error('Recording failed') })
     }
   })
+  function ended(clip?: Replay, error?: unknown) {
+    if (listeners.disposed) return
+    listeners.dispose()
+    waiting.delete(identity)
+    finish(clip, error)
+  }
   function stop() {
     if (stopping || scope.disposed) return done
     stopping = true
@@ -44,16 +56,17 @@ export function recordGame(seconds = 30) {
     return done
   }
   try {
-    scope.own(
+    waiting.add(identity)
+    listeners.own(
       host.start(
         seconds,
-        (clip) => finish(clip),
-        (e) => finish(undefined, e),
+        (clip) => ended(clip),
+        (e) => ended(undefined, e),
       ),
     )
     if (!scope.disposed) scope.after(seconds * 1000, stop)
   } catch (e) {
-    finish(undefined, e)
+    ended(undefined, e)
   }
   return {
     done,

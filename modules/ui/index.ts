@@ -13,8 +13,7 @@ export interface Popup {
 }
 /** One controller per scene. A key identifies one queued, loading or visible popup. */
 export function createUI() {
-  type Entry = {
-    options: Popup
+  type Entry = Pick<Popup, 'key' | 'load' | 'layer' | 'mask'> & {
     ready: Promise<boolean>
     resolve(open: boolean): void
     reject(e: unknown): void
@@ -24,7 +23,7 @@ export function createUI() {
   const queue: Entry[] = []
   let disposed = false
   async function start(entry: Entry) {
-    const { load, key, layer = 'popup', mask = true } = entry.options
+    const { load, key, layer = 'popup', mask = true } = entry
     try {
       const panel = await load()
       if (entries.get(key) !== entry) return panel.dispose()
@@ -67,16 +66,19 @@ export function createUI() {
   return {
     open(options: Popup): Promise<boolean> {
       if (disposed) return Promise.resolve(false)
-      const old = entries.get(options.key)
+      const { key } = options
+      const old = entries.get(key)
       if (old) return old.ready
+      // A caller can reuse its options while this popup waits in the queue.
+      const { load, layer, mask, queue: queued } = options
       let resolve!: Entry['resolve'], reject!: Entry['reject']
       const ready = new Promise<boolean>((yes, no) => {
         resolve = yes
         reject = no
       })
-      const entry = { options, ready, resolve, reject }
-      entries.set(options.key, entry)
-      if (!options.queue || queue.push(entry) === 1) void start(entry)
+      const entry = { key, load, layer, mask, ready, resolve, reject }
+      entries.set(key, entry)
+      if (!queued || queue.push(entry) === 1) void start(entry)
       return ready
     },
     close,

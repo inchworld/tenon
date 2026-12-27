@@ -63,24 +63,39 @@ export function createStorage(gameId: string, store: Store = driver) {
     let verifiedActive: string | null = null
     let checkedBackup: string | null = null
     let cacheVersion = schema.version
+    // Only this live writer can identify the verified bytes of a failed first commit.
+    let first: { raw: string; legacy: string | null; legacyKey?: string } | undefined
     let queued: { snapshot: () => T } | undefined
     let inFlight: symbol | undefined
     function inspect() {
       if (cacheVersion !== schema.version) {
         verifiedActive = checkedBackup = null
+        first = undefined
         cacheVersion = schema.version
       }
       const active = store.get(key),
         previous = store.get(backup),
         draft = store.get(pending)
       const legacy =
-        active === null && previous === null && draft === null && schema.legacy
+        active === null && previous === null && (draft === null || first) && schema.legacy
           ? store.get(schema.legacy.key)
           : null
+      if (first) {
+        // The active set may have succeeded even when its readback threw.
+        if (active === first.raw && previous === null && draft === first.raw) first = undefined
+        else if (
+          active !== null ||
+          previous !== null ||
+          draft !== first.raw ||
+          legacy !== first.legacy ||
+          schema.legacy?.key !== first.legacyKey
+        )
+          throw Error(key + ': records changed after interrupted first write')
+      }
       return { active, previous, draft, legacy }
     }
     type Records = ReturnType<typeof inspect>
-    function current({ active, previous, draft }: Records) {
+    function current({ active, previous, draft, legacy }: Records) {
       const primary = decode(active)
       // Even a healthy active record must not hide a future-version backup.
       const fallback = previous === checkedBackup ? undefined : decode(previous)
@@ -107,7 +122,8 @@ export function createStorage(gameId: string, store: Store = driver) {
         }
       }
       if (active !== null || previous !== null) throw Error(key + ': corrupt save')
-      if (draft !== null) throw Error(key + ': interrupted first write, inspect candidate')
+      if (draft !== null && (!first || legacy === null))
+        throw Error(key + ': interrupted first write, inspect candidate')
       return null
     }
     function verified(k: string, raw: string) {
@@ -126,16 +142,18 @@ export function createStorage(gameId: string, store: Store = driver) {
       if (old?.raw === raw && !old.recovered && state.draft === null) return
       validate(raw)
       yield
-      verified(pending, raw)
+      if (old || state.draft !== raw) verified(pending, raw)
       state.draft = raw
       // A pristine slot has no committed fallback. Never suspend it with only a candidate.
       if (old) yield
+      else first = { raw, legacy: state.legacy, legacyKey: schema.legacy?.key }
       if (old && !old.recovered) {
         verified(backup, old.raw)
         state.previous = checkedBackup = old.raw
         yield
       }
       verified(key, raw)
+      first = undefined
       store.remove(pending)
       verifiedActive = raw
     }
@@ -156,18 +174,24 @@ export function createStorage(gameId: string, store: Store = driver) {
       if (raw === null) return
       const value = legacy.decode(raw)
       if (!schema.valid(value)) throw Error(key + ': invalid legacy save')
+      // A retried import may only publish the same decoded bytes. Never read an ordinary draft.
+      if (first && encode(value) !== first.raw)
+        throw Error(key + ': interrupted first write, inspect candidate')
       return { old, value }
     }
     function prior(state: Records): Previous {
+      // inspect() already matched this writer's candidate and checked the original legacy input.
+      if (first) return null
       return state.active !== null && state.active === verifiedActive && state.previous === checkedBackup
         ? { raw: state.active, recovered: false }
         : (resolve(state)?.old ?? null)
     }
-    /** Validate any previous format before replacing it, even without a prior read. */
-    function write(value: T) {
+    function saveNow(snapshot: () => T) {
+      const job = queued
+      const value = snapshot()
       const state = inspect()
       commitNow(value, state, prior(state))
-      queued = undefined
+      if (job === queued) queued = undefined
     }
     async function saveAsync(snapshot: () => T, pause: () => Promise<void> = nextFrame) {
       if (inFlight) throw Error(key + ': save in progress')
@@ -216,7 +240,10 @@ export function createStorage(gameId: string, store: Store = driver) {
           interrupted: old?.interrupted ?? false,
         }
       },
-      write,
+      /** Validate any previous format before replacing it, even without a prior read. */
+      write(value: T) {
+        saveNow(() => value)
+      },
       /** Snapshot at invocation. A synchronous save takes precedence over a suspended write. */
       writeAsync(value: T, pause?: () => Promise<void>) {
         return saveAsync(() => value, pause)
@@ -231,8 +258,7 @@ export function createStorage(gameId: string, store: Store = driver) {
       /** A failed flush keeps the pending supplier for retry. */
       flush() {
         if (!queued) return false
-        const { snapshot } = queued
-        write(snapshot())
+        saveNow(queued.snapshot)
         return true
       },
       async flushAsync(pause?: () => Promise<void>) {
