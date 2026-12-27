@@ -2,14 +2,14 @@
 
 Cocos Creator 3.8 的轻量 TypeScript 基础层。Creator 3.8.8、Node 24、npm、Git。MIT。
 
-**1.0.0-rc.3 候选版**新增[激励视频三种模式](#激励视频三种模式)。开发期间可以在预览环境中用空广告位 ID 测试发奖。升级已有游戏前请备份存档，阅读[更新记录和迁移说明](CHANGELOG.md)。微信、抖音的真实广告、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。
+**1.1.0** 改进首次保存失败后的重试、后台状态回放和页面清理。同步时也会检查全新检出中遗漏的 Prefab 组件。升级前请备份存档，核对[云端配置和迁移说明](CHANGELOG.md)。微信、抖音的真实广告、录屏、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。
 
 ## 接入
 
 在游戏目录安装固定标签，也可将标签替换为已审核的完整提交。
 
 ```sh
-npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.0.0-rc.3
+npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.1.0
 ```
 
 合并 `"tenon": "tenon"` 到 package.json 的 scripts，保留 Creator 设置。提交声明和 package-lock.json。游戏 .gitignore 追加 `/node_modules/`、`/assets/tenon/`、`/assets/tenon.meta`、`/.tenon/`，每行一项。
@@ -82,6 +82,8 @@ async function openGame() {
 
 ### 存档升级时的读写顺序
 
+首次保存时如果候选记录已通过回读、主档写入失败，请保留同一实例并重试写入。自动存档在前台会延长连续失败后的重试间隔，成功后恢复正常。重要结算可显式重试 `flush()`，不要重复发奖。重启后如果只剩候选记录，先备份原始键值，核对候选、版本和旧键，不能自动把候选当作已提交的进度。
+
 需要合并最高分等历史数据时先 `read()`，比较后再 `write()`。首次直接写入也会验证旧键或运行旧版本的迁移函数。验证通过后只提交本次写入的新值，不会自动合并。迁移函数和旧键解码函数应保持无副作用。
 
 当前记录损坏时可以读取有效备份，结果标记 `recovered: true`。无法恢复、缺失迁移步骤、旧键解码失败或发现未来版本时，不要捕获错误后写入默认值。旧键只在新存档为空时读取，迁移后原键保留。
@@ -117,6 +119,8 @@ if (snapshot.found) console.log(snapshot.value.get('coins'))
 - `migrate` 按源版本逐步转换整份 Map，读取后需显式刷新持久化。普通槽和分块槽使用独立键，同名不会自动导入或双写。[openPagedInventory](examples/release.ts) 演示首次导入旧档、紧凑编码及分页更新。旧客户端只看到导入时保留的旧进度，降级前需显式导出或恢复备份。云存档协议独立，不会自动同步这些页。
 
 ### 接入检查
+
+- 场景或 Prefab 使用 `TenonView` 时，在入口保留 `export { TenonView } from './tenon/ui/index'`。全新检出缺少该组件也会报错。请根据诊断补回导出，保留原有 UUID。
 
 - `sync` 和 `check` 会检查通过相对路径从入口具名导入或再导出的名字，包括别名。报 `Missing export` 时，核对报错行的原名、入口导出的别名和 `export type`。游戏仍需用自己的 TypeScript 配置检查参数、类型和值的用法。
 - 项目已有类型检查脚本时优先用它。若已安装本地 TypeScript，可在游戏 scripts 中加 `"typecheck": "tsc --noEmit"` 并执行 `npm run typecheck`。若 tsconfig 继承 Creator 生成的配置，首次同步后打开对应版本编辑器生成依赖，再复查。
