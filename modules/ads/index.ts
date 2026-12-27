@@ -2,7 +2,7 @@ import { driver } from './driver'
 import { claimFullscreen } from '../fullscreen/index'
 import { createScope, type Clock } from '../core/index'
 import { previewAd, type Outcome } from '../preview/index'
-import type { AdDriver } from '../ad-driver/index'
+import type { AdDriver, Video } from '../ad-driver/index'
 export type { AdDriver, Video } from '../ad-driver/index'
 
 type Units = Readonly<Record<string, string>>
@@ -34,6 +34,8 @@ export interface RewardedAds {
   dispose(): void
 }
 let sequence = 0
+// A singleton interrupted before close may still emit a previous attempt's event.
+const interrupted = new WeakSet<Video>()
 
 /** One in-flight request across all services. Timeout is a watchdog, never a reward. */
 export function createAds(
@@ -83,50 +85,71 @@ export function createAds(
       if (!unlock) return Promise.resolve(result('busy'))
       return new Promise((resolve) => {
         const scope = createScope(options.clock)
+        let notified = false
+        function shown() {
+          if (!onShown || notified) return
+          notified = true
+          try {
+            void Promise.resolve(onShown()).catch(() => {})
+          } catch {
+            /* Telemetry cannot affect rewards. */
+          }
+        }
         function finish(status: RewardedStatus, code?: string) {
           if (scope.disposed) return
           scope.dispose()
           abort = undefined
+          if (status === 'completed' || status === 'cancelled') shown()
           unlock?.()
           resolve(result(status, code))
         }
         function fail(error: unknown) {
-          const e = error as { errCode?: number; code?: string; message?: string }
-          const code = String(e?.errCode ?? e?.code ?? e?.message ?? error)
+          if (scope.disposed) return
+          let code: string
+          try {
+            const e = error as { errCode?: number; code?: string; message?: string }
+            code = String(e?.errCode ?? e?.code ?? e?.message ?? error)
+          } catch {
+            return finish('error')
+          }
           finish(['1004', 'NO_FILL'].includes(code) ? 'unavailable' : 'error', code)
         }
         abort = () => finish('disposed')
         try {
           if (!host.supported()) return finish('unavailable')
+          if (scope.disposed) return
           const video = host.create(id)
           if (!video) return finish('unavailable')
-          scope.own(() => host.reset(video))
-          let showing = false,
-            notified = false
-          function shown() {
-            if (scope.disposed || notified) return
-            notified = true
-            try {
-              onShown?.()
-            } catch {
-              /* Telemetry cannot affect rewards. */
-            }
-          }
+          let showing = false
+          scope.own(() => {
+            if (showing) interrupted.add(video)
+            void Promise.resolve(host.reset(video)).catch(() => {})
+          })
           const close = (data?: { isEnded?: boolean; adUnitId?: string }) => {
-            if (!scope.disposed && showing && (!data?.adUnitId || data.adUnitId === id)) {
-              shown()
+            if (scope.disposed || !showing || interrupted.has(video)) return
+            try {
+              if (data?.adUnitId && data.adUnitId !== id) return
+              showing = false
               finish(data?.isEnded === true ? 'completed' : 'cancelled')
+            } catch (error) {
+              fail(error)
             }
           }
           scope.after(options.timeoutMs ?? 120000, () => finish('timeout'))
+          if (scope.disposed) return
           scope.own(() => video.offClose?.(close))
           video.onClose(close)
+          if (scope.disposed) return
           scope.own(() => video.offError?.(fail))
           video.onError(fail)
           const show = () => {
             if (scope.disposed) return
             showing = true
-            return video.show().then(shown)
+            return video.show().then(() => {
+              if (scope.disposed) return
+              interrupted.delete(video)
+              shown()
+            })
           }
           const load = () => {
             if (scope.disposed) return

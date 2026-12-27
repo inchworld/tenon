@@ -194,6 +194,85 @@ for (const target of ['wechat', 'douyin']) {
     offEntry()
     offUpdate()
   })
+  test(target + ' | a nested visibility change supersedes the interrupted delivery', () => {
+    const host = visibility()
+    const { onForeground } = load(host)('lifecycle')
+    let nested = false
+    const off = onForeground((shown) => {
+      if (shown || nested) return
+      nested = true
+      for (const show of host.show) show()
+      for (const hide of host.hide) hide()
+    })
+    const values = []
+    const release = onForeground((shown) => values.push(shown))
+    for (const hide of host.hide) hide()
+    assert.deepEqual(values, [true, false])
+    off()
+    release()
+  })
+  test(target + ' | entry and update observers isolate errors and stop stale deliveries', () => {
+    let show, ready, check, fail
+    const use = load({
+      onShow: (fn) => (show = fn),
+      getLaunchOptionsSync: () => ({ scene: 'cold' }),
+      getUpdateManager: () => ({
+        onCheckForUpdate: (fn) => (check = fn),
+        onUpdateReady: (fn) => (ready = fn),
+        onUpdateFailed: (fn) => (fail = fn),
+      }),
+    })
+    const { onEntry, currentEntry } = use('launch')
+    const { onUpdate } = use('update')
+    const entries = [],
+      states = []
+    const bad = () => {
+      throw Error('observer')
+    }
+    assert.throws(() => onEntry(bad), /observer/)
+    assert.throws(() => onUpdate(bad), /observer/)
+    const first = onEntry((entry) => {
+      if (entry.scene === 'bad') bad()
+      if (entry.scene === 'old') show({ scene: 'latest', referrerInfo: { appId: 'app' } })
+      if (entry.referrerInfo) entry.referrerInfo.appId = 'mutated'
+    })
+    const second = onUpdate((state) => {
+      if (state === 'failed') bad()
+      if (state === 'downloading') ready()
+    })
+    const offEntry = onEntry(({ scene }) => entries.push(scene))
+    const offUpdate = onUpdate((state) => states.push(state))
+    assert.throws(() => show({ scene: 'bad' }), /observer/)
+    assert.throws(fail, /observer/)
+    show({ scene: 'old' })
+    check({ hasUpdate: true })
+    assert.deepEqual(entries, ['cold', 'bad', 'latest'])
+    assert.deepEqual(states, ['checking', 'failed', 'ready'])
+    assert.equal(currentEntry().referrerInfo.appId, 'app')
+    for (const off of [first, second, offEntry, offUpdate]) off()
+  })
+  test(target + ' | observers see events triggered during their initial replay', () => {
+    let show, ready
+    const use = load({
+      onShow: (fn) => (show = fn),
+      getLaunchOptionsSync: () => ({ scene: 'cold' }),
+      getUpdateManager: () => ({ onUpdateReady: (fn) => (ready = fn), onUpdateFailed() {} }),
+    })
+    const entries = [],
+      states = []
+    const offEntry = use('launch').onEntry(({ scene }) => {
+      entries.push(scene)
+      if (scene === 'cold') show({ scene: 'hot' })
+    })
+    const offUpdate = use('update').onUpdate((state) => {
+      states.push(state)
+      if (state === 'checking') ready()
+    })
+    assert.deepEqual(entries, ['cold', 'hot'])
+    assert.deepEqual(states, ['checking', 'ready'])
+    offEntry()
+    offUpdate()
+  })
   test(target + ' | a timed-out recorder must drain before its manager can be reused', async () => {
     const timers = new Map()
     function manager() {
@@ -248,6 +327,36 @@ for (const target of ['wechat', 'douyin']) {
     assert.equal(current.listeners.size + timers.size, 0)
   })
 }
+
+test('douyin | an unremovable recording hook is shared per manager and releases its session', async () => {
+  for (const removable of [undefined, 'stop', 'error']) {
+    const stop = new Set(),
+      error = new Set()
+    const native = {
+      start() {},
+      stop() {
+        for (const fn of stop) fn({ videoPath: 'clip' })
+      },
+      onStop: (fn) => stop.add(fn),
+      onError: (fn) => error.add(fn),
+      offStop: removable === 'stop' ? (fn) => stop.delete(fn) : undefined,
+      offError: removable === 'error' ? (fn) => error.delete(fn) : undefined,
+    }
+    const tt = { getGameRecorderManager: () => native }
+    const { recordGame } = runtime('douyin', { tt })('recording')
+    for (let i = 0; i < 50; i++) {
+      const session = recordGame()
+      assert.equal(stop.size, 1)
+      assert.equal(error.size, 1)
+      if (i % 2) {
+        for (const fn of error) fn(Error('failed'))
+        assert.match((await session.done).error.message, /failed/)
+      } else assert((await session.stop()).clip)
+      assert.equal(stop.size, removable === 'stop' ? 0 : 1)
+      assert.equal(error.size, removable === 'error' ? 0 : 1)
+    }
+  }
+})
 
 test('web | use current document state again after the last subscriber disconnects', () => {
   const changes = new Set(),

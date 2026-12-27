@@ -33,17 +33,26 @@ export function createInterstitial(adUnitId: string, timeoutMs = 120000) {
         try {
           const ad: Interstitial | undefined = create(adUnitId)
           if (!ad) return finish('unavailable')
-          const close = () => finish('closed'),
+          let showing = false
+          const close = () => showing && finish('closed'),
             fail = () => finish('error')
-          scope.own(() => ad.destroy?.())
+          scope.own(() => {
+            void Promise.resolve(ad.destroy?.()).catch(() => {})
+          })
           scope.own(() => ad.offClose?.(close))
           scope.own(() => ad.offError?.(fail))
           scope.after(timeoutMs, () => finish('timeout'))
+          if (scope.disposed) return
           ad.onClose(close)
+          if (scope.disposed) return
           ad.onError(fail)
           if (!scope.disposed)
             void Promise.resolve(ad.load?.())
-              .then(() => (scope.disposed ? undefined : ad.show()))
+              .then(() => {
+                if (scope.disposed) return
+                showing = true
+                return ad.show()
+              })
               .catch(fail)
         } catch {
           finish('error')

@@ -40,7 +40,7 @@ export function createBanner(
     disposed = true
     optional(() => host!.offError?.(error))
     optional(() => host!.offResize?.(resize))
-    host!.destroy()
+    void Promise.resolve(host!.destroy()).catch(() => {})
   }
   try {
     host.onError?.(error)

@@ -1,5 +1,5 @@
 import { read, listen } from './driver'
-import { optional } from '../bridge/index'
+import { observers, optional } from '../bridge/index'
 export interface Entry {
   scene?: string | number
   query?: Readonly<Record<string, string>>
@@ -8,10 +8,14 @@ export interface Entry {
   launch_from?: string
   location?: string
 }
-const copy = (entry?: Entry): Entry => ({ ...entry, query: { ...entry?.query } })
+const copy = (entry?: Entry): Entry => ({
+  ...entry,
+  query: { ...entry?.query },
+  ...(entry?.referrerInfo ? { referrerInfo: { ...entry.referrerInfo } } : {}),
+})
 export const launchOptions = () => copy(optional(() => read(true)))
 let last: Entry | undefined
-const subscribers = new Set<(value: Entry) => void>()
+const subscribers = observers<Entry>()
 /** Keep a single application listener so a later scene sees the most recent entry. */
 export function currentEntry() {
   if (!last) {
@@ -20,8 +24,8 @@ export function currentEntry() {
     try {
       listen((entry) => {
         if (!active) return
-        const snapshot = (last = copy(entry))
-        for (const fn of Array.from(subscribers)) if (subscribers.has(fn)) fn(snapshot)
+        last = copy(entry)
+        subscribers.publish(last)
       })
     } catch (error) {
       active = false
@@ -32,10 +36,5 @@ export function currentEntry() {
   return copy(last)
 }
 export function onEntry(callback: (entry: Entry) => void) {
-  callback(currentEntry())
-  const subscription = (value: Entry) => callback(copy(value))
-  subscribers.add(subscription)
-  return () => {
-    subscribers.delete(subscription)
-  }
+  return subscribers.subscribe((value) => callback(copy(value)), currentEntry())
 }
