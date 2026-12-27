@@ -131,7 +131,7 @@ async function preview(directory, inspect) {
       slot.set('bag/8', 'potion')
       slot.set('coins', '90')
       await slot.flushAsync()
-      const data = open().read()
+      const data = await open().readAsync()
       return (
         data.found &&
         !data.interrupted &&
@@ -144,14 +144,14 @@ async function preview(directory, inspect) {
       )
     })
     assert.equal(batch, true)
-    console.log('Partitioned 1 MiB save and atomic update OK')
+    console.log('Partitioned 1 MiB save, atomic update and sliced read OK')
     const progress = await page.evaluate(async () => {
       const { createGameSave } = await System.import('chunks:///_virtual/tenon-api.ts')
       const open = () => createGameSave({ gameId: 'browser-test', defaults: { level: 1 }, autosaveMs: 20 })
       const first = open()
       await first.load()
-      first.update({ level: 2 })
-      first.update({ level: 3 })
+      first.update({ level: first.get('level') + 1 })
+      first.update({ level: first.get('level') + 1 })
       await new Promise((resolve) => setTimeout(resolve, 80))
       if (first.dirty) throw Error('Autosave timer did not flush')
       first.dispose()

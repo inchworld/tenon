@@ -7,6 +7,178 @@ const key = 'tenon:g:s:parts:'
 const schema = { version: 1, valid: Number.isSafeInteger }
 const open = (db, format = schema) => createStorage('g', db).partitioned('s', format)
 const pause = async () => {}
+const pages = { version: 1, valid: (v) => typeof v?.data === 'string' }
+function bulk(db) {
+  const slot = open(db, pages)
+  for (let i = 0; i < 32; i++) slot.set(String(i), { data: String(i).repeat(32768).slice(0, 32768) })
+  slot.flush()
+  return slot
+}
+
+test('parts | sliced reads bound page work, keep independent values and exclude uncommitted edits', async () => {
+  const db = memory()
+  let reads = 0,
+    pauses = 0
+  const store = {
+    ...db,
+    get(k) {
+      if (/^p[01]:/.test(k.slice(key.length))) reads++
+      return db.get(k)
+    },
+  }
+  assert.deepEqual(await open(store, pages).readAsync(pause), { found: false })
+  bulk(db)
+  const slot = open(store, pages)
+  const snap = await slot.readAsync(async () => {
+    assert(reads > 0 && reads <= 4)
+    reads = 0
+    pauses++
+  })
+  assert(pauses >= 7 && reads <= 4)
+  assert.deepEqual(snap, slot.read())
+  snap.value.get('2').data = 'changed'
+  slot.set('2', { data: 'next' })
+  assert.equal((await slot.readAsync(pause)).value.get('2').data, '2'.repeat(32768))
+  assert(slot.dirty)
+  assert(slot.flush())
+  assert.equal(slot.read().value.get('2').data, 'next')
+})
+
+test('parts | warm and sliced reads detect damaged pages even after caching', async () => {
+  const db = memory()
+  const slot = bulk(db)
+  const before = slot.read()
+  db.set(key + 'p0:1:0', '{"data":"wrong"}')
+  const mirror = await slot.readAsync(pause)
+  assert(mirror.recovered)
+  assert.deepEqual(mirror.value, before.value)
+  assert(slot.read().recovered)
+  db.remove(key + 'p1:1:0')
+  await assert.rejects(slot.readAsync(pause), /corrupt/)
+  assert.throws(() => slot.set('1', { data: 'no' }), /corrupt/)
+  assert.throws(() => slot.read(), /corrupt/)
+})
+
+test('parts | earlier scans cannot undo a repair request or reset a pending writer baseline', async () => {
+  const db = memory()
+  const slot = bulk(db)
+  const gate = deferred()
+  const reading = slot.readAsync(() => gate.promise)
+  db.set(key + 'p0:1:0', 'null')
+  assert(slot.read().recovered)
+  gate.resolve()
+  await reading
+  assert(slot.flush())
+  assert(!slot.read().recovered)
+  slot.set('1', { data: 'local' })
+  const other = open(db, pages)
+  await assert.rejects(
+    slot.readAsync(async () => {
+      other.set('1', { data: 'external' })
+      other.flush()
+    }),
+    /changed/,
+  )
+  assert.throws(() => slot.flush(), /changed/)
+  assert(slot.dirty)
+  assert.equal(other.read().value.get('1').data, 'external')
+})
+
+test('parts | a suspended read never publishes a stale head or loses queued changes', async () => {
+  for (const side of ['0', '1', 'pending', 'version', 'commit', 'pause']) {
+    const db = memory()
+    const slot = bulk(db)
+    const format = { ...pages }
+    const reader = open(db, format)
+    await assert.rejects(
+      reader.readAsync(async () => {
+        if (side === 'pause') throw Error('paused')
+        if (side === 'version') format.version++
+        else if (side === 'commit') {
+          slot.set('0', { data: 'replacement' })
+          slot.flush()
+        } else db.set(key + side, 'changed')
+      }),
+      /changed|paused/,
+    )
+    if (side === 'commit') assert.equal(reader.read().value.get('0').data, 'replacement')
+    if (side === 'pause') assert.equal((await reader.readAsync(pause)).value.size, 32)
+    assert(!reader.dirty)
+  }
+  const db = memory()
+  const slot = bulk(db)
+  const gate = deferred()
+  const pending = slot.readAsync(() => gate.promise)
+  slot.set('0', { data: 'new' })
+  slot.flush()
+  slot.set('1', { data: 'queued' })
+  gate.resolve()
+  await assert.rejects(pending, /changed/)
+  assert(slot.dirty)
+  assert(slot.flush())
+  assert.equal(slot.read().value.get('1').data, 'queued')
+})
+
+test('parts | a sliced migration stays dirty until published and never exposes an abandoned scan', async () => {
+  const db = memory()
+  bulk(db)
+  let migrations = 0
+  const slot = open(db, {
+    ...pages,
+    version: 2,
+    migrate: {
+      1: (old) => {
+        migrations++
+        return new Map([['new', old.get('1')]])
+      },
+    },
+  })
+  await assert.rejects(
+    slot.readAsync(async () => {
+      throw Error('cancel')
+    }),
+    /cancel/,
+  )
+  assert(!slot.dirty)
+  const result = await slot.readAsync(pause)
+  assert(slot.dirty)
+  assert.equal(result.value.get('new').data, '1'.repeat(32768))
+  result.value.clear()
+  assert(slot.flush())
+  assert.equal(migrations, 1)
+  assert.equal(slot.read().value.size, 1)
+  assert(!slot.dirty)
+})
+
+test('parts | a later async scan owns the migration even if an earlier reader finishes first', async () => {
+  const db = memory()
+  const initial = open(db)
+  for (let i = 0; i < 33; i++) initial.set('p' + i, i)
+  initial.flush()
+  let attempt = 0
+  const slot = open(db, {
+    ...schema,
+    version: 2,
+    migrate: { 1: () => new Map([['attempt', ++attempt]]) },
+  })
+  const gate = deferred()
+  const first = slot.readAsync(() => gate.promise)
+  const next = slot.readAsync(() => gate.promise)
+  gate.resolve()
+  const [a, b] = await Promise.all([first, next])
+  assert.equal(a.value.get('attempt'), 1)
+  assert.equal(b.value.get('attempt'), 2)
+  slot.set('more', 3)
+  slot.flush()
+  assert.deepEqual(
+    [...slot.read().value],
+    [
+      ['attempt', 2],
+      ['more', 3],
+    ],
+  )
+})
+
 function buy(slot, n) {
   slot.set('coins', 100 - n)
   slot.set('bag/0', n)
@@ -436,7 +608,7 @@ for (const target of ['web', 'wechat', 'douyin'])
     assert.deepEqual(save.read().value.get('bag/2')[0], [1024, 1025])
     save.change(1, [{ id: 101, amount: 0 }], 3)
     assert(save.flushOnHide())
-    const latest = (await openPagedInventory('game')).read()
+    const latest = await (await openPagedInventory('game')).readAsync()
     assert.equal(latest.value.get('revision'), 3)
     assert.deepEqual(latest.value.get('bag/1'), [[101, 0]])
     assert.equal(old.read().value.revision, 2)

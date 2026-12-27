@@ -409,6 +409,13 @@ export function createGameSave<T extends object>(options: GameSaveOptions<T>) {
       ready()
       return copy(state.data)
     },
+    /** Read one own field. Objects and arrays are detached from the saved snapshot. */
+    get<K extends keyof T>(key: K): T[K] {
+      ready()
+      if (!Object.prototype.hasOwnProperty.call(state.data, key)) return undefined as T[K]
+      const value = state.data[key]
+      return value !== null && typeof value === 'object' ? copy(value) : value
+    },
     get dirty() {
       return dirty
     },

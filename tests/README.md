@@ -20,7 +20,7 @@
 
 改模块时先跑 `npm run test:runtime`，改同步工具时跑 `npm run test:cli`。也可单独执行 `node --test tests/view-lifecycle.test.mjs tests/platform-lifecycle.test.mjs` 检查页面重入、挂载失败、资源清理、后台创建存档、旧解绑和录屏超时。完整验收仍执行 `npm test`，覆盖类型检查、真实安装与升级、独立游戏回放。
 
-1.1.1 可用 `node --test tests/large-save.test.mjs tests/save.test.mjs tests/audio.test.mjs tests/viewport.test.mjs` 验证候选回读异常、首次云恢复失败重试、写入期间修改、音源停止与广告占用失败、窗口布局重入。Web 正式构建还会在首次候选回读时注入一次异常，重试并重新打开核对进度。云端与小游戏宿主使用替身。
+可用 `node --test tests/large-save.test.mjs tests/save.test.mjs tests/audio.test.mjs tests/viewport.test.mjs` 验证候选回读异常、首次云恢复失败重试、写入期间修改、音源停止与广告占用失败、窗口布局重入和重复通知合并。Web 正式构建还会在首次候选回读时注入一次异常，重试并重新打开核对进度。云端与小游戏宿主使用替身。
 
 存档回归还覆盖旧键与未知候选保护、分块迁移中断、同步刷新期间登记新值和混合云配置。默认校验下对含 32 KiB 未变字段的存档连续做 100 次简单更新，在刷新前检查 JSON 调用次数。自定义校验仍要验证引用隔离。
 
@@ -39,6 +39,8 @@
 运行 `node --test --test-name-pattern="stale unsubscribe|queued popup during cleanup|cleanup cancelling|release example" tests/runtime.test.mjs tests/integration.test.mjs`。检查旧解绑函数不会移除新订阅，弹窗清理中打开或取消下一项只会启动一次加载，榜单示例串行上报、失败可重试且玩家之间互不影响。`npm run creator` 还会在各目标的最终 ZIP 中验证重复解绑。
 
 ### 性能基准
+
+- `npm run bench:progress` 在 Creator Web 构建中测量 100 次进度增量与一次提交、约 1 MiB 分块存档的新开和复读。可用 `npm run bench:progress -- "<旧工程的 web/build/web 目录>"` 测试旧版，缺少的方法自动跳过。snapshot 每次读取整份快照，field 每次读一个字段，batch 汇总后只更新一次，旧版 batch 只读一次快照。+ valid 表示使用自定义校验。open 和 reuse 分别新建与复用分块槽，sliced 表示跨帧。预热 6 次，采样 31 次。peak 是最长连续执行段，time 含等待，单位毫秒。以同机交替多轮结果为准。
 
 - Node 24 执行 `npm run bench`。使用内存存储、模拟宿主和页面。先设置 60 帧，再重复请求同一档位与音量各 600 次。依次挂载 100 个不同页面，缓存容量设为 3。预加载固定并发 3，首项等待，其他项立即完成，报告首项完成前强制 GC 后的堆增量。小幅波动或负增量是测量噪声。
 - 按下文运行 `npm run creator` 后执行 `npm run bench:web`。它加载最近一次测试工程的 Web 桌面构建，使用隔离浏览器上下文与 localStorage。可用 `npm run bench:web -- "<旧工程的 web/build/web 目录>"` 对照已有构建。先核对构建来源，修改源码后需要重新构建。不要同时运行其他负载。

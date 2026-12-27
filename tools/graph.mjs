@@ -3,6 +3,12 @@ import { posix as path } from 'node:path'
 import { pkg, expect, read, stat, walk, list } from './files.mjs'
 
 export const api = 'assets/tenon-api.ts'
+// Preview swaps source text only. Creator always sees the destination's .meta.
+const previewSources = new Map([
+  ['environment/mode.ts', 'environment/preview.ts'],
+  ['preview/index.ts', 'preview/preview.ts'],
+])
+const previewOnly = new Set([...previewSources.values()].map((file) => file + '.meta'))
 function at(node, message) {
   const file = node.getSourceFile()
   const pos = file.getLineAndCharacterOfPosition(node.getStart())
@@ -96,6 +102,20 @@ export function graph(target, preview = false) {
     done = new Set()
   const modules = pkg + '/modules'
   for (const dir of [modules, pkg + '/adapters', pkg + '/adapters/' + target]) stat(dir)
+  const moduleNames = new Set(list(modules))
+  const scripts = new Map()
+  function collect(file, key, folder) {
+    if (!folder && key.endsWith('.ts.meta') && !previewOnly.has(key)) scripts.set(key, file)
+  }
+  function scriptMetas() {
+    // Reuse selected modules' asset walks. Inspect the rest only for serialized games.
+    for (const id of moduleNames) {
+      if (done.has(id) || outputs.has(id)) continue
+      const dir = modules + '/' + id
+      if (stat(dir)?.isDirectory()) walk(dir, (file, rel, folder) => collect(file, id + '/' + rel, folder))
+    }
+    return scripts
+  }
   function put(rel, src) {
     expect(!outputs.has(rel) || outputs.get(rel) === src, rel + ': conflicting sources')
     expect(stat(src)?.isFile(), src + ': missing source or .meta, restore package')
@@ -111,10 +131,13 @@ export function graph(target, preview = false) {
     visiting.push(id)
     const base = modules + '/' + id,
       adapter = pkg + '/adapters/' + target + '/' + id
-    if (!list(modules).includes(id) || !stat(base)?.isDirectory()) at(from, 'Unknown module ' + id)
+    if (!moduleNames.has(id) || !stat(base)?.isDirectory()) at(from, 'Unknown module ' + id)
     include(id, base, true)
+    const sources = new Set()
     function assets(root) {
       walk(root, (file, rel, folder) => {
+        if (root === base) collect(file, id + '/' + rel, folder)
+        if (!folder && rel.endsWith('.ts')) sources.add(file)
         if (/\.meta$/.test(rel)) return
         if (/\.(tsx?|[cm]?js)$/i.test(rel)) return
         include(id + '/' + rel, file, folder)
@@ -123,14 +146,10 @@ export function graph(target, preview = false) {
     assets(base)
     function follow(rel, node, privateFile = false) {
       const original = (privateFile ? adapter : base) + '/' + rel + '.ts'
-      const alternate =
-        preview &&
-        !privateFile &&
-        ((id === 'environment' && rel === 'mode') || (id === 'preview' && rel === 'index'))
-      const file = alternate ? base + '/preview.ts' : original
       const dest = id + '/' + rel + '.ts'
-      if (!stat(file)?.isFile() || !list(path.dirname(file)).includes(path.basename(file)))
-        at(node, 'Missing ' + target + ' source ' + file)
+      const alternate = preview && !privateFile && previewSources.get(dest)
+      const file = alternate ? modules + '/' + alternate : original
+      if (!sources.has(file)) at(node, 'Missing ' + target + ' source ' + file)
       if (outputs.has(dest)) {
         if (outputs.get(dest) !== file) at(node, 'Conflicting adapter file ' + dest)
         return
@@ -155,7 +174,7 @@ export function graph(target, preview = false) {
           at(token, 'Forbidden import ' + ref + '; use ../<id>/index or local files')
         if (!privateFile && ref === './driver' && next === 'driver') {
           if (!stat(adapter)) at(token, 'Missing ' + target + ' driver for ' + id)
-          assets(adapter)
+          if (!sources.has(adapter + '/driver.ts')) assets(adapter)
           follow(next, token, true)
         } else follow(next, token, privateFile && next !== 'index')
       })
@@ -214,5 +233,5 @@ export function graph(target, preview = false) {
     expect(!names.has(key.toLowerCase()), key + ': case conflict')
     names.add(key.toLowerCase())
   }
-  return { files: outputs, exported }
+  return { files: outputs, exported, scriptMetas }
 }

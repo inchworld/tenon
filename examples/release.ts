@@ -266,7 +266,7 @@ export async function openPagedInventory(gameId: string) {
       )
     },
   })
-  if (!save.read().found) {
+  if (!(await save.readAsync()).found) {
     const old = inventorySaves(gameId).read()
     if (old.found) {
       const { items, revision } = old.value
@@ -283,6 +283,7 @@ export async function openPagedInventory(gameId: string) {
   }
   return {
     read: save.read,
+    readAsync: save.readAsync,
     change(page: number, items: readonly Item[], revision: number) {
       if (!Number.isSafeInteger(page) || page < 0 || !Number.isSafeInteger(revision))
         throw Error('Invalid page or revision')

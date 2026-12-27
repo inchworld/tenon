@@ -1,10 +1,11 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { temp, snapshots, game, entry } from './helpers.mjs'
-import { write, read, json, inventory, pkg, walk } from '../tools/files.mjs'
+import { write, read, json, inventory, pkg, walk, slash } from '../tools/files.mjs'
 import { shortId } from '../tools/sync.mjs'
 // Exercise the installed CLI directly. install.test.mjs also checks the npm bin.
 const bin = (cwd, ...args) =>
@@ -53,23 +54,92 @@ test('UUID | existing paths retain their published Creator identities', () => {
   for (const [file, id] of Object.entries(ids))
     assert.equal(json(pkg + '/' + file).uuid, id, file + ': restore UUID from ' + base)
 })
+test('I/O | inspect serialized bodies only for missing scripts or removed resources', async (t) => {
+  const { a, api, source } = fixture()
+  const { run } = await import(pathToFileURL(source + '/tools/sync.mjs'))
+  const cwd = process.cwd()
+  process.chdir(a)
+  t.after(() => process.chdir(cwd))
+  const files = ['Main.scene', 'Panel.prefab', 'Clip.anim', 'Data.asset', 'Config.json']
+  const empty = '{"__type__":"cc.Node"}'
+  for (const file of files) write('assets/' + file, empty)
+  const reads = t.mock.method(fs, 'readFileSync')
+  const lists = t.mock.method(fs, 'readdirSync')
+  function measure(sync, preview, expected) {
+    reads.mock.resetCalls()
+    lists.mock.resetCalls()
+    run('web', sync, preview)
+    const paths = (spy) => spy.mock.calls.map((call) => slash(String(call.arguments[0])))
+    const bodies = paths(reads).filter((file) => files.some((name) => file.endsWith('/' + name)))
+    assert.deepEqual(bodies.sort(), expected.map((name) => 'assets/' + name).sort())
+    assert(!paths(reads).some((file) => file.endsWith('/preview.ts.meta')))
+    const modules = paths(lists).filter((dir) => dir.startsWith(slash(source) + '/modules'))
+    assert(modules.includes(slash(source) + '/modules/ui'))
+    assert.equal(modules.length, new Set(modules).size, 'list each module directory once per run')
+  }
+  write(api, entry())
+  for (const preview of [false, true]) {
+    measure(true, preview, [])
+    measure(false, preview, [])
+  }
+  // Even a full entry can drop a resource after a package upgrade.
+  const old = source + '/modules/ui/Old.prefab'
+  const uuid = randomUUID()
+  write(old, '[]')
+  write(old + '.meta', JSON.stringify({ uuid }))
+  measure(true, false, [])
+  fs.unlinkSync(old)
+  fs.unlinkSync(old + '.meta')
+  const panel = 'assets/Panel.prefab'
+  write(panel, JSON.stringify({ __uuid__: uuid }).replace('-', '\\u002d'))
+  assert.throws(() => run('web', true), /Panel.prefab still references ui\/Old.prefab.meta/)
+  write(panel, JSON.stringify({ custom: uuid }))
+  assert.throws(() => run('web', true), /Panel.prefab still references ui\/Old.prefab.meta/)
+  write(panel, empty)
+  measure(true, false, files)
+  measure(false, false, [])
+  write(api, entry(['core']))
+  measure(true, false, files)
+  measure(false, false, files)
+})
 test('fresh checkout | check unselected component references even without a previous manifest', () => {
   const { a, source, api, out, manifest } = fixture()
   const uuid = json(source + '/modules/ui/view.ts.meta').uuid
+  const type = shortId(uuid)
+  const escaped = '\\u00' + type.charCodeAt(0).toString(16) + type.slice(1)
   const panel = a + '/assets/Panel.prefab'
-  for (const type of [uuid, shortId(uuid), shortId(uuid, 2)]) {
-    write(panel, JSON.stringify([{ __type__: 'cc.Prefab' }, { __type__: type }], null, 2))
+  for (const data of [
+    ...[uuid, type, shortId(uuid, 2)].map((__type__) =>
+      JSON.stringify([{ __type__: 'cc.Prefab' }, { __type__ }], null, 2),
+    ),
+    JSON.stringify({ __uuid__: uuid }).replace('__uuid__', '\\u005f_uuid__'),
+    JSON.stringify({ __type__: type }).replace(type, escaped),
+  ]) {
+    write(panel, data)
     fails(() => sync(a), /Panel.prefab still references ui\/view.ts.meta/)
     assert(!fs.existsSync(out))
     assert(!fs.existsSync(manifest))
   }
-  // Text, another project's component and ordinary UUID fields are not Tenon components.
-  write(panel, JSON.stringify({ __type__: shortId(randomUUID()), text: uuid, id: shortId(uuid) }))
+  const device = shortId(json(source + '/modules/device/index.ts.meta').uuid, 2)
+  write(panel, JSON.stringify({ __uuid__: device }).replace('/', '\\/'))
+  fails(() => sync(a), /Panel.prefab still references device\/index.ts.meta/)
+  // Text, preview-only source files and ordinary UUID fields are not Tenon components.
+  write(
+    panel,
+    JSON.stringify({
+      __type__: shortId(randomUUID()),
+      text: JSON.stringify({ __type__: uuid }),
+      id: type,
+      escaped: { __type__: escaped },
+      preview: { __type__: json(source + '/modules/preview/preview.ts.meta').uuid },
+      mode: { __uuid__: json(source + '/modules/environment/preview.ts.meta').uuid },
+    }),
+  )
   sync(a)
   check(a)
   const before = inventory(out)
   const scene = a + '/assets/Main.scene'
-  write(scene, JSON.stringify([{ __type__: shortId(uuid) }]))
+  write(scene, JSON.stringify([{ __type__: type }]))
   fails(() => check(a), /Main.scene still references ui\/view.ts.meta/)
   fails(() => sync(a), /Main.scene still references ui\/view.ts.meta/)
   assert.deepEqual(inventory(out), before)

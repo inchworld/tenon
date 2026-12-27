@@ -17,6 +17,7 @@ type Source = {
   damaged: Set<string>
 }
 type Change = { raw: string | null } | { supply: () => unknown }
+const batchChars = 131072
 
 const positive = (n: number) => Number.isSafeInteger(n) && n > 0
 const pageKey = (side: number, [name, generation]: Ref) =>
@@ -85,7 +86,8 @@ export function openPartitions<T>(
   const inspect = () => [get('0'), get('1'), get('pending')]
   const same = (a: (string | null)[], b: (string | null)[]) => a.every((v, i) => v === b[i])
   const changes = new Map<string, Change>()
-  let cached: ReturnType<typeof load> | undefined
+  let cached: (ReturnType<typeof load> & { invalid?: boolean }) | undefined
+  let scanRevision = 0
   let migrationPending = false
   let running: symbol | undefined
   let conflicted = false
@@ -97,7 +99,16 @@ export function openPartitions<T>(
     return raw
   }
 
-  function load(records: (string | null)[], decoded?: Map<string, T>) {
+  // Both readers verify the same pages and mirrors. Only an exact match to the
+  // bytes already checked under these manifests can skip the checksum loop.
+  function* scan(records: (string | null)[], decoded?: Map<string, T>, previous?: Source) {
+    let chars = 0,
+      count = 0
+    function full() {
+      if (chars < batchChars && count < 32) return false
+      chars = count = 0
+      return true
+    }
     const heads = records.slice(0, 2).map((raw) => manifest(raw, version))
     const log = unpack(records[2], version)?.data
     const garbage =
@@ -113,9 +124,12 @@ export function openPartitions<T>(
       const pages = new Map<string, string>()
       const damaged = new Set<string>()
       const other = 1 - side
+      const known = previous?.side === side ? previous.pages : undefined
       for (const ref of head.refs) {
+        if (full()) yield
+        count++
         let raw = get(pageKey(side, ref))
-        if (raw === null || checksum(raw) !== ref[2]) {
+        if (raw === null || (known?.get(ref[0]) !== raw && checksum(raw) !== ref[2])) {
           // A mirror can only substitute for the very same immutable generation.
           const mirror = heads[other]?.refs.find((r) => r[0] === ref[0])
           if (!mirror || mirror[1] !== ref[1] || mirror[2] !== ref[2]) break
@@ -123,6 +137,7 @@ export function openPartitions<T>(
           if (raw === null || checksum(raw) !== ref[2]) break
           damaged.add(ref[0])
         }
+        chars += raw.length
         if (head.version === version) {
           const value = JSON.parse(raw)
           if (!schema.valid(value, ref[0])) break
@@ -137,39 +152,56 @@ export function openPartitions<T>(
     }
     if (!source && (records[0] !== null || records[1] !== null)) throw Error(prefix + 'corrupt save')
     if (!source && records[2] !== null && !garbage) throw Error(prefix + 'corrupt journal')
-    const pages = new Map(source?.pages)
     const migrating = !!source && source.head.version !== version
+    const pages = source && !migrating ? source.pages : new Map<string, string>()
     if (source && migrating) {
-      let data: ReadonlyMap<string, unknown> = decode(pages)
+      const input = new Map<string, T>()
+      for (const [name, raw] of Array.from(source.pages)) {
+        if (full()) yield
+        count++
+        chars += raw.length
+        input.set(name, JSON.parse(raw))
+      }
+      let data: ReadonlyMap<string, unknown> = input
       for (let v = source.head.version; v < version; v++) {
         const step = schema.migrate?.[v]
         if (!step) throw Error(prefix + 'missing migration from ' + v)
         data = step(data)
       }
-      pages.clear()
-      data.forEach((value, name) => {
+      for (const [name, value] of Array.from(data)) {
+        if (full()) yield
         if (typeof name !== 'string' || !name) throw Error('Missing part name')
-        pages.set(name, encode(name, value))
-        decoded?.set(name, JSON.parse(pages.get(name)!))
-      })
+        const raw = encode(name, value)
+        pages.set(name, raw)
+        decoded?.set(name, JSON.parse(raw))
+        count++
+        chars += raw.length
+      }
     }
     return { records, heads, source, pages, migrating, garbage }
   }
-  function decode(pages: Map<string, string>) {
-    const result = new Map<string, T>()
-    pages.forEach((raw, name) => result.set(name, JSON.parse(raw)))
-    return result
+  function load(records: (string | null)[], decoded?: Map<string, T>, previous?: Source) {
+    const steps = scan(records, decoded, previous)
+    let step = steps.next()
+    while (!step.done) step = steps.next()
+    return step.value
   }
-  function current(decoded?: Map<string, T>) {
+  function checkedRecords() {
     const records = inspect()
     if (conflicted) throw Error(prefix + 'save changed, reopen before retry')
     if (cached && !same(cached.records, records)) {
       if (changes.size) throw Error(prefix + 'save changed, reopen before retry')
       cached = undefined
     }
-    if (decoded) cached = undefined
-    if (!cached) {
-      cached = load(records, decoded)
+    return records
+  }
+  function current(decoded?: Map<string, T>) {
+    const records = checkedRecords()
+    if (!cached || decoded || cached.invalid) {
+      scanRevision++
+      // Keep the original manifests for conflict checks even if a page is unreadable.
+      if (cached) cached.invalid = true
+      cached = load(records, decoded, cached?.source)
       migrationPending = cached.migrating
     }
     return cached
@@ -222,7 +254,7 @@ export function openPartitions<T>(
       if (raw === null) pages.delete(name)
       else pages.set(name, raw)
       work += raw?.length ?? 0
-      if (work >= 131072) {
+      if (work >= batchChars) {
         yield
         check()
         work = 0
@@ -248,7 +280,7 @@ export function openPartitions<T>(
       if (!source) writes.set(pageKey(1, ref), raw)
       refs.push(ref)
       if (!reuse) work += raw.length
-      if (work >= 131072) {
+      if (work >= batchChars) {
         yield
         check()
         work = 0
@@ -270,7 +302,7 @@ export function openPartitions<T>(
     check()
     work = 0
     for (const [key, raw] of Array.from(writes)) {
-      if (work >= 131072) {
+      if (work >= batchChars) {
         yield
         check()
         work = 0
@@ -308,12 +340,45 @@ export function openPartitions<T>(
     }
     return true
   }
+  function snapshot(state: ReturnType<typeof load>, value: Map<string, T>): Snapshot<ReadonlyMap<string, T>> {
+    if (!state.source) return { found: false }
+    return { found: true, value, recovered: state.source.recovered, interrupted: state.records[2] !== null }
+  }
   return {
     read(): Snapshot<ReadonlyMap<string, T>> {
       const value = new Map<string, T>()
-      const state = running ? load(inspect(), value) : current(value)
-      if (!state.source) return { found: false }
-      return { found: true, value, recovered: state.source.recovered, interrupted: state.records[2] !== null }
+      return snapshot(running ? load(inspect(), value) : current(value), value)
+    },
+    /** Read committed pages in batches. Never publish a partial or superseded snapshot. */
+    async readAsync(pause: () => Promise<void> = nextFrame): Promise<Snapshot<ReadonlyMap<string, T>>> {
+      const records = running ? inspect() : checkedRecords()
+      const value = new Map<string, T>()
+      const ticket = ++scanRevision
+      const original = cached
+      const currentScan = () => ticket === scanRevision && !running && cached === original
+      const steps = scan(records, value, running ? undefined : original?.source)
+      function check() {
+        if (schema.version !== version || !same(records, inspect()))
+          throw Error(prefix + 'save changed during read')
+      }
+      try {
+        let step = steps.next()
+        while (!step.done) {
+          await pause()
+          check()
+          step = steps.next()
+        }
+        check()
+        // A newer read may already have discovered damage or staged a migration.
+        if (currentScan()) {
+          cached = step.value
+          migrationPending = cached.migrating
+        }
+        return snapshot(step.value, value)
+      } catch (error) {
+        if (original && currentScan()) original.invalid = true
+        throw error
+      }
     },
     set(name: string, value: T) {
       stage(name, { raw: encode(name, value) })
