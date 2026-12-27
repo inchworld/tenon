@@ -16,17 +16,26 @@ const subscribers = new Set<(value: Entry) => void>()
 export function currentEntry() {
   if (!last) {
     last = copy(optional(() => read(false)))
-    listen((entry) => {
-      last = copy(entry)
-      for (const subscriber of Array.from(subscribers)) subscriber(copy(last))
-    })
+    let active = true
+    try {
+      listen((entry) => {
+        if (!active) return
+        const snapshot = (last = copy(entry))
+        for (const fn of Array.from(subscribers)) if (subscribers.has(fn)) fn(snapshot)
+      })
+    } catch (error) {
+      active = false
+      last = undefined
+      throw error
+    }
   }
   return copy(last)
 }
 export function onEntry(callback: (entry: Entry) => void) {
   callback(currentEntry())
-  subscribers.add(callback)
+  const subscription = (value: Entry) => callback(copy(value))
+  subscribers.add(subscription)
   return () => {
-    subscribers.delete(callback)
+    subscribers.delete(subscription)
   }
 }

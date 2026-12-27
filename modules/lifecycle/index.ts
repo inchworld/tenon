@@ -1,31 +1,83 @@
 import { game, Game } from 'cc'
 import { subscribe } from './driver'
-import type { Release } from '../core/index'
-/** Delivers initial foreground state, then changes. */
-export function onForeground(listener: (visible: boolean) => void): Release {
-  let last: boolean | undefined
-  const off = subscribe((value: boolean) => {
-    if (last !== value) {
-      last = value
-      listener(value)
-    }
-  })
+import { createScope, type Release } from '../core/index'
+
+type Listener = (shown: boolean) => void
+type Register = (notify: Listener, own: (off: Release) => void) => void
+
+// Install and remove each hook independently. Native callbacks may already be queued.
+function listen(register: Register, listener: Listener): Release {
+  const scope = createScope()
+  try {
+    register((shown) => {
+      if (!scope.disposed) listener(shown)
+    }, scope.own)
+  } catch (error) {
+    scope.dispose()
+    throw error
+  }
   return () => {
-    if (last !== undefined) {
-      last = undefined
-      off()
-    }
+    const errors = scope.dispose()
+    if (errors.length) throw errors[0]
   }
 }
 
-/** Follow Creator pause/resume events. No synthetic initial event. */
-export function onGameVisibility(listener: (shown: boolean) => void): Release {
-  const show = () => listener(true),
-    hide = () => listener(false)
-  game.on(Game.EVENT_SHOW, show)
-  game.on(Game.EVENT_HIDE, hide)
-  return () => {
-    game.off(Game.EVENT_SHOW, show)
-    game.off(Game.EVENT_HIDE, hide)
+function connect() {
+  const listeners = new Set<Listener>()
+  let visible = true
+  const off = listen(subscribe, (shown) => {
+    if (shown === visible) return
+    visible = shown
+    // A broken observer must not prevent another service from flushing on hide.
+    const errors = []
+    for (const fn of Array.from(listeners)) {
+      if (shown !== visible) break
+      if (!listeners.has(fn)) continue
+      try {
+        fn(shown)
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    if (errors.length) throw errors[0]
+  })
+  return {
+    listeners,
+    off,
+    get visible() {
+      return visible
+    },
   }
+}
+let current: ReturnType<typeof connect> | undefined
+
+/** Replay the observed visibility while at least one subscriber remains. */
+export function onForeground(listener: Listener): Release {
+  const connection = (current ??= connect())
+  const entry: Listener = (shown) => listener(shown)
+  connection.listeners.add(entry)
+  function release() {
+    if (!connection.listeners.delete(entry) || connection.listeners.size) return
+    current = undefined
+    connection.off()
+  }
+  try {
+    listener(connection.visible)
+  } catch (error) {
+    release()
+    throw error
+  }
+  return release
+}
+
+/** Follow Creator pause/resume events. No synthetic initial event. */
+export function onGameVisibility(listener: Listener): Release {
+  return listen((notify, own) => {
+    const show = () => notify(true),
+      hide = () => notify(false)
+    own(() => game.off(Game.EVENT_SHOW, show))
+    game.on(Game.EVENT_SHOW, show)
+    own(() => game.off(Game.EVENT_HIDE, hide))
+    game.on(Game.EVENT_HIDE, hide)
+  }, listener)
 }

@@ -10,27 +10,38 @@ export type UpdateState = 'unsupported' | 'checking' | 'current' | 'downloading'
 let host: UpdateManager | undefined,
   state: UpdateState = 'unsupported'
 const clients = new Set<(s: UpdateState) => void>()
-function publish(value: UpdateState) {
-  state = value
-  for (const fn of Array.from(clients)) fn(value)
+function watch(native: UpdateManager) {
+  let active = true
+  function publish(value: UpdateState) {
+    if (!active) return
+    state = value
+    for (const fn of Array.from(clients)) if (clients.has(fn)) fn(value)
+  }
+  state = 'checking'
+  try {
+    native.onCheckForUpdate?.((r) => {
+      if (state !== 'ready') publish(r.hasUpdate ? 'downloading' : 'current')
+    })
+    native.onUpdateReady(() => publish('ready'))
+    native.onUpdateFailed(() => publish('failed'))
+  } catch (error) {
+    active = false
+    host = undefined
+    state = 'unsupported'
+    throw error
+  }
 }
 /** Native update managers are singletons and may have no off methods. */
 export function onUpdate(fn: (s: UpdateState) => void) {
   if (!host) {
     host = optional(manager)
-    if (host) {
-      state = 'checking'
-      host.onCheckForUpdate?.((r) => {
-        if (state !== 'ready') publish(r.hasUpdate ? 'downloading' : 'current')
-      })
-      host.onUpdateReady(() => publish('ready'))
-      host.onUpdateFailed(() => publish('failed'))
-    }
+    if (host) watch(host)
   }
   fn(state)
-  clients.add(fn)
+  const client = (value: UpdateState) => fn(value)
+  clients.add(client)
   return () => {
-    clients.delete(fn)
+    clients.delete(client)
   }
 }
 /** Only after user confirmation and saving progress. */
