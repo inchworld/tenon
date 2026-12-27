@@ -42,6 +42,8 @@
 
 ### 性能基准
 
+- 在两版 Creator 3.8.8 桌面 Web 正式构建上交替执行 `npm run bench:incremental -- "<对应工程的 web/build/web 目录>"`。省略目录时读取最近一次构建。可加 `--reverse` 反向排列规模，`--json` 输出统计数据。固定 1 MiB 字符串，比较 32 至 4,096 页单页变化、同值、重开和复读。另测带背包的进度更新 10 次加一次提交，以及 256 KiB 普通槽主档写入前失败后的同值重试。同步组预热 4 次、采样 21 次，跨帧组预热 1 次、采样 5 次。时间为毫秒，读取和写入量按 Store 接口传递的字符串长度统计。详见[1.3.0 与 1.2.1 同机实测](https://github.com/inchworld/tenon/blob/v1.3.0/tests/incremental-results.md)。
+
 - `npm run bench:progress` 在 Creator Web 构建中测量 100 次进度增量与一次提交、约 1 MiB 分块存档的新开和复读。可用 `npm run bench:progress -- "<旧工程的 web/build/web 目录>"` 测试旧版，缺少的方法自动跳过。snapshot 每次读取整份快照，field 每次读一个字段，batch 汇总后只更新一次，旧版 batch 只读一次快照。+ valid 表示使用自定义校验。open 和 reuse 分别新建与复用分块槽，sliced 表示跨帧。预热 6 次，采样 31 次。peak 是最长连续执行段，time 含等待，单位毫秒。以同机交替多轮结果为准。
 
 - Node 24 执行 `npm run bench`。使用内存存储、模拟宿主和页面。先设置 60 帧，再重复请求同一档位与音量各 600 次。依次挂载 100 个不同页面，缓存容量设为 3。预加载固定并发 3，首项等待，其他项立即完成，报告首项完成前强制 GC 后的堆增量。小幅波动或负增量是测量噪声。

@@ -2,14 +2,14 @@
 
 Cocos Creator 3.8 的轻量 TypeScript 基础层。Creator 3.8.8、Node 24、npm、Git。MIT。
 
-**1.2.1** 修复存档中断恢复、云端确认重试、弹窗遮罩、资源释放及平台回调重入问题。升级前请备份存档，核对[升级说明](CHANGELOG.md)。微信、抖音的真实广告、录屏、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。
+**1.3.0** 减少进度更新、分块读写、存档重试和工程检查中的重复工作。详见[同机实测](https://github.com/inchworld/tenon/blob/v1.3.0/tests/incremental-results.md)和[升级说明](CHANGELOG.md)。微信、抖音的真实广告、录屏、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。
 
 ## 接入
 
 在游戏目录安装固定标签，也可将标签替换为已审核的完整提交。
 
 ```sh
-npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.2.1
+npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.3.0
 ```
 
 合并 `"tenon": "tenon"` 到 package.json 的 scripts，保留 Creator 设置。提交声明和 package-lock.json。游戏 .gitignore 追加 `/node_modules/`、`/assets/tenon/`、`/assets/tenon.meta`、`/.tenon/`，每行一项。
@@ -78,7 +78,7 @@ async function openGame() {
 - `load()` 有本地记录时立即返回并在后台查询云端。首次无本地记录时等待一次云端读取，网络失败仍可使用默认值并报告错误。本地损坏无法恢复时抛错，不能清空重建。云端较新且本地无待办时先保存再通知 `onRestore(data)`。
 - **首次已读到云档但本地保存失败时，`load()` 会拒绝。** 保留同一实例，解决存储问题后重新调用 `await save.load()`。成功前不要开始游戏、发奖或用默认值重建。示例 [openProgress](examples/autosave.ts) 在这种错误上提供 `retry()`。
 - `save.get('level')` 只读一个顶层字段。原始值直接返回，数组和对象只复制选中的分支，缺失字段返回 `undefined`。需要整份独立快照时使用 `save.data`。两者都包含尚未提交的修改。
-- 用 `update(patch)` 浅合并。只保存 JSON 对象，默认检查顶层字段及类型，嵌套数据和数值范围请指定 `valid`。自定义校验和复杂补丁仍会复制整档。可以合并的变更先在游戏中汇总，例如 `completeLevel(bonusHints)` 一次提交关卡和本关捡到的提示数。需要单独确认的奖励仍逐笔处理。
+- 只保存 JSON 对象，用 `update(patch)` 浅合并。默认校验只检查顶层字段及类型。更新小对象或数组时，框架只复制补丁，未修改的背包等字段不随每次更新复制。嵌套数据和数值范围请指定 `valid`，校验器仍接收整份独立副本。根对象的 `toJSON` 仍按整档处理。可以合并的变更先在游戏中汇总，例如 `completeLevel(bonusHints)` 一次提交关卡和本关捡到的提示数。需要单独确认的奖励仍逐笔处理。
 - 默认从首次修改起合并 250 毫秒，`autosaveMs: 0` 改为每次本地写入。重要奖励调用 `save.flush()` 立即保存。开启云端后有变化时默认每 60 秒同步，间隔通过 `syncIntervalMs` 调整。通关可调用 `await save.sync()`，它先写本地，再同步云端。本地模式返回 false。并发调用共用当前请求，上传期间的后续修改留给下一轮。
 - 切后台先写本地并尝试上传，回前台再次核对。退出或切换账号前调用 `save.dispose()` 刷新本地并注销监听。写盘失败需处理异常后重试。进程突然终止可能丢失合并窗口内的修改。`dirty` 表示尚未写入本地，`pending` 表示尚未确认上云。已写盘的待办可在重启后重试。
 - 云端已确认、但本地保存回执失败时，可能出现 `dirty === true` 且 `pending === false`。请保留实例并重试 `flush()`，避免重复结算。加载期间释放实例后，尚未完成的 `load()` 会拒绝。
@@ -117,9 +117,9 @@ const snapshot = await save.readAsync()
 if (snapshot.found) console.log(snapshot.value.get('coins'))
 ```
 
-- `set(name, value)` 立即序列化一页并调用 `valid(value, name)`。批量建档可用 `defer(name, supplier)` 跨帧取值，调用方应为同一批次提供不可变数据。每页最后一次操作生效，`remove(name)` 暂存删除。用稳定 ID 或固定页号，建议先试约 32 KiB 一页。页、清单、临时记录均须满足宿主单键限制。
+- `set(name, value)` 立即序列化一页并调用 `valid(value, name)`。批量建档可用 `defer(name, supplier)` 跨帧取值，调用方应为同一批次提供不可变数据。每页最后一次操作生效，`remove(name)` 暂存删除。用稳定 ID 或固定页号，可先试每页 8–32 KiB，再根据更新频率和真机开销调整。每件物品单独存一页会放大清单开销。页、清单、临时记录均须满足宿主单键限制。
 - `read()` 同步读取，`await readAsync(pause?)` 默认按帧分批。两者只读已发布的整批，返回独立的 Map。建议在加载时先调用一次 `readAsync()`，之后复用实例。复读仍会读取和校验各页，清单与已核对的页原文均未变化时省去重复计算校验值。
-- 跨帧读取按字符串长度累计，达到 131,072 个 UTF-16 码元或 32 页时，在下一页前让出执行权。可传入返回 Promise 的暂停函数。等待期间清单、临时记录或版本变化会拒绝本次读取，重新读取后再使用进度。单页解析、校验及自定义迁移函数仍同步运行，跨帧可能延长完成时间。
+- 跨帧读取累计达到 131,072 个 UTF-16 码元或 128 页时，在下一页前让出执行权。旧版本读取和迁移仍按 32 页限制。可传入返回 Promise 的暂停函数。等待期间清单、临时记录或版本变化会拒绝本次读取，重新读取后再使用进度。单页解析、校验及自定义迁移函数仍同步运行。如果每页校验开销较大，请复测最长连续执行时间。
 - `flush()` 同步提交，`flushAsync(pause?)` 默认按帧分批，写入新一版返回 true，无变化时返回 false。`dirty` 跟踪待办和待提交的迁移。等待期间新修改留到下一批，异步提交不可重叠，切后台可用同步提交抢先完成。
 - 有待办时，若重新读取发现只剩另一代存档可恢复，读写会报 `save changed`。请停止旧实例的重试，重新开槽读取完整进度，核对业务记录后再决定如何处理旧待办。同代镜像恢复仍可继续提交。
 - 两份清单轮换，页写入新键并回读验证，再发布清单。只写变化页和另一份清单还缺少的副本。常驻约两份数据，整档替换时预留约三份及元数据空间。校验值用于检测意外损坏。遇到损坏会尝试同代副本或完整旧版本，留意 `recovered` 和 `interrupted`。中断后的临时页会在下一次刷新时清理。清理失败不会撤销已发布的提交。写入报错后先重读确认，避免重复发奖。检测到其他写入方时重新开槽核对进度，不能直接重放旧修改。
