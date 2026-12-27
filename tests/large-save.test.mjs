@@ -218,6 +218,108 @@ test('large save | overlapping requests, newer deferred values and synchronous p
   assert.equal(slot.read().value, 3)
 })
 
+test('large save | only the original writer can resume its first verified candidate', async () => {
+  for (const method of ['write', 'writeAsync']) {
+    for (const change of ['none', 'newer', 'legacy', 'draft', 'future', 'active', 'backup', 'version']) {
+      const db = memory()
+      db.set('old', '4')
+      const format = { ...schema, legacy: { key: 'old', decode: Number } }
+      let fail = true
+      const slot = open(
+        {
+          ...db,
+          set(k, v) {
+            if (fail && k === key) throw Error('quota')
+            db.set(k, v)
+          },
+        },
+        format,
+      )
+      await assert.rejects(async () => slot[method](5, pause), /quota/)
+      fail = false
+      assert.equal(db.get(key), null)
+      assert.equal(db.get(key + ':candidate'), row(5))
+      const other = open(db, format)
+      assert.throws(() => other.read(), /interrupted/)
+      assert.throws(() => other.write(5), /interrupted/)
+      if (change === 'none' || change === 'newer') {
+        const value = change === 'newer' ? 6 : 5
+        await slot[method](value, pause)
+        assert.equal(other.read().value, value)
+        assert.equal(db.get('old'), '4')
+        assert.equal(db.get(key + ':candidate'), null)
+        continue
+      }
+      if (change === 'legacy') db.set('old', '7')
+      if (change === 'draft') db.set(key + ':candidate', row(7))
+      if (change === 'future') db.set(key + ':candidate', row(7, 2))
+      if (change === 'active') db.set(key, row(7))
+      if (change === 'backup') db.set(key + ':backup', row(7))
+      if (change === 'version') format.version++
+      const before = [...db.map]
+      await assert.rejects(async () => slot[method](5, pause), /changed|interrupted|future/)
+      assert.deepEqual([...db.map], before)
+    }
+  }
+})
+
+test('large save | interrupted legacy reads can only resume the same decoded import', () => {
+  for (const source of ['same', 'changed', 'different write']) {
+    const db = memory()
+    db.set('old', '4')
+    let fail = true
+    const format = { ...schema, legacy: { key: 'old', decode: Number } }
+    const slot = open(
+      {
+        ...db,
+        set(k, v) {
+          if (fail && k === key) throw Error('quota')
+          db.set(k, v)
+        },
+      },
+      format,
+    )
+    assert.throws(() => (source === 'different write' ? slot.write(9) : slot.read()), /quota/)
+    fail = false
+    assert.throws(() => open(db, format).read(), /interrupted/)
+    if (source === 'changed') format.legacy.decode = () => 7
+    if (source === 'same') {
+      assert.equal(slot.read().value, 4)
+      assert.equal(db.get(key + ':candidate'), null)
+      assert.equal(db.get(key), row(4))
+    } else {
+      const before = [...db.map]
+      assert.throws(() => slot.read(), /interrupted/)
+      assert.deepEqual([...db.map], before)
+    }
+  }
+})
+
+test('large save | first write verification and legacy import can be retried by the same slot', () => {
+  const db = memory()
+  db.set('old', '4')
+  let fail = true
+  const slot = open(
+    {
+      ...db,
+      get(k) {
+        if (fail && k === key && db.get(k) !== null) {
+          fail = false
+          throw Error('readback')
+        }
+        return db.get(k)
+      },
+    },
+    { ...schema, legacy: { key: 'old', decode: Number } },
+  )
+  assert.throws(() => slot.read(), /readback/)
+  assert.equal(slot.read().value, 4)
+  slot.write(5)
+  assert.equal(slot.read().value, 5)
+  assert.equal(db.get(key + ':backup'), row(4))
+  assert.equal(db.get(key + ':candidate'), null)
+})
+
 test('large save | snapshot errors release the writer and a replacement survives a flush', async () => {
   const slot = open(memory())
   slot.defer(() => {
@@ -227,16 +329,18 @@ test('large save | snapshot errors release the writer and a replacement survives
   assert(slot.dirty)
   await assert.rejects(slot.writeAsync(NaN, pause), /invalid value/)
   assert.equal(slot.read().found, false)
-  slot.defer(() => {
-    slot.defer(() => 2)
-    return 1
-  })
-  assert(await slot.flushAsync(pause))
-  assert.equal(slot.read().value, 1)
-  assert(slot.dirty)
-  assert(await slot.flushAsync(pause))
-  assert.equal(slot.read().value, 2)
-  assert(!slot.dirty)
+  for (const method of ['flush', 'flushAsync']) {
+    slot.defer(() => {
+      slot.defer(() => 2)
+      return 1
+    })
+    assert(await slot[method](pause))
+    assert.equal(slot.read().value, 1)
+    assert(slot.dirty)
+    assert(await slot[method](pause))
+    assert.equal(slot.read().value, 2)
+    assert(!slot.dirty)
+  }
 })
 
 test('large save | missing or paused frame callbacks still allow a save', async () => {

@@ -199,6 +199,119 @@ test('simple save | quota retry, backup recovery and version checks', async () =
   await assert.rejects(open().load(), /future/)
 })
 
+test('simple save | resume a failed first write, back off persistent failures and keep later edits', async () => {
+  const db = memory(),
+    timer = clock(),
+    delays = [],
+    errors = []
+  let blocked = true
+  const save = use.createGameSave({
+    ...base,
+    store: {
+      ...db,
+      set(k, v) {
+        if (blocked && !k.endsWith(':candidate')) throw Error('quota')
+        db.set(k, v)
+      },
+    },
+    clock: {
+      after(ms, fn) {
+        delays.push(ms)
+        return timer.after(ms, fn)
+      },
+    },
+    onError: (e) => errors.push(e.message),
+  })
+  await save.load()
+  save.update({ level: 2 })
+  for (let i = 0; i < 9; i++) timer.run()
+  assert.deepEqual(delays, [250, 1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000])
+  assert.deepEqual(errors, Array(9).fill('quota'))
+  assert(save.dirty)
+  save.update({ level: 3 })
+  blocked = false
+  timer.run()
+  assert(!save.dirty)
+  assert.equal(save.error, undefined)
+  assert.equal(timer.tasks.size, 0)
+  save.update({ sound: false })
+  assert.equal(delays.at(-1), 250)
+  save.dispose()
+  const reopened = use.createGameSave({ ...base, store: db, clock: timer })
+  assert.deepEqual(await reopened.load(), { ...defaults, level: 3, sound: false })
+  reopened.dispose()
+})
+
+test('simple save | primitive changes skip repeated full JSON snapshots and preserve isolation', async () => {
+  const store = memory(),
+    timer = clock()
+  let reads = 0,
+    writes = 0
+  const json = {
+    parse(raw) {
+      reads++
+      return JSON.parse(raw)
+    },
+    stringify(value) {
+      writes++
+      return JSON.stringify(value)
+    },
+  }
+  const initial = { n: 0, label: 'a', enabled: true, blob: { text: 'x'.repeat(32768) } }
+  const save = runtime('web', { JSON: json })('save').createGameSave({
+    gameId: 'test',
+    defaults: initial,
+    store,
+    clock: timer,
+  })
+  const loaded = await save.load()
+  initial.blob.text = loaded.blob.text = 'edited'
+  reads = writes = 0
+  for (let n = 1; n <= 100; n++) save.update({ n, label: 'b', enabled: false })
+  assert.equal(reads + writes, 0)
+  assert.equal(store.map.size, 0)
+  assert.equal(timer.tasks.size, 1)
+  assert.deepEqual(save.data, { n: 100, label: 'b', enabled: false, blob: { text: 'x'.repeat(32768) } })
+  save.flush()
+  save.update({ n: 100 })
+  assert(!save.dirty)
+  const blob = { text: 'valid' }
+  save.update({ blob, extra: true })
+  blob.text = 'outside'
+  save.update({ n: -0, extra: undefined })
+  assert.deepEqual(save.data, { n: 0, label: 'b', enabled: false, blob: { text: 'valid' } })
+  for (const n of [NaN, Infinity, undefined, '1']) assert.throws(() => save.update({ n }), /Invalid/)
+  let calls = 0
+  save.update({
+    get n() {
+      calls++
+      return 3
+    },
+  })
+  assert.equal(calls, 1)
+  save.dispose()
+})
+
+test('simple save | custom validation never receives shared branches from previous edits', async () => {
+  const save = use.createGameSave({
+    gameId: 'test',
+    defaults: { n: 1, nested: { n: 1 } },
+    store: memory(),
+    clock: clock(),
+    valid(data) {
+      if (data.n === 2) {
+        data.nested.n = 2
+        return false
+      }
+      return true
+    },
+  })
+  await save.load()
+  assert.throws(() => save.update({ n: 2 }), /Invalid/)
+  assert.equal(save.data.nested.n, 1)
+  save.dispose()
+})
+
 test('simple save | server mode accepts reordered JSON without mistaking it for concurrent edits', async () => {
   let saved = { revision: 0 }
   const host = {
@@ -239,6 +352,55 @@ test('simple save | Web uses local progress even with database config', async ()
   )
 })
 for (const target of ['wechat', 'douyin']) {
+  test(target + ' | failed lifecycle registration keeps load retryable', async () => {
+    const d = device(target)
+    const save = d.open({ cloud: undefined })
+    const onHide = d.host.onHide
+    d.host.onHide = () => {
+      throw Error('register')
+    }
+    await assert.rejects(save.load(), /register/)
+    assert.equal(d.listeners(), 0)
+    assert.throws(() => save.update({ level: 2 }), /Load/)
+    d.host.onHide = onHide
+    await save.load()
+    save.update({ level: 2 })
+    d.hide()
+    assert(!save.dirty)
+    save.dispose()
+    assert.equal(d.listeners(), 0)
+  })
+
+  test(target + ' | reject mixed cloud modes before I/O and keep existing database keys', async () => {
+    const d = device(target)
+    const mixed = { ...config, mode: 'server', service: 'trusted' }
+    for (const cloud of [
+      mixed,
+      { ...mixed, mode: 'database' },
+      { ...config, mode: 'database', path: '/old' },
+    ])
+      assert.throws(() => d.open({ cloud }), /cloud configuration/i)
+    assert.equal(d.store.map.size, 0)
+    assert.deepEqual(d.calls, [])
+    const a = d.open({ cloud: { ...config, mode: 'database' } })
+    await a.load()
+    a.update({ level: 4 })
+    a.dispose()
+    const key = 'auto:' + JSON.stringify(['progress', 'A', false, target, 'demo', 'database', 'saves'])
+    assert(d.store.get('tenon:puzzle:' + encodeURIComponent(key)))
+    const b = d.open()
+    assert.equal((await b.load()).level, 4)
+    b.dispose()
+    const local = runtime(
+      target,
+      target === 'wechat' ? { wx: d.host } : { tt: d.host },
+      true,
+    )('save').createGameSave({ ...base, cloud: mixed, store: memory(), clock: clock() })
+    await local.load()
+    assert.equal(await local.sync(), false)
+    local.dispose()
+  })
+
   test(
     target + ' | local startup does not wait for remote I/O, refresh notifies with a detached value',
     async () => {
