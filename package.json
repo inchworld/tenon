@@ -1,6 +1,6 @@
 {
   "name": "@inchworld/tenon",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Modular Cocos Creator 3.8 runtime and Git project sync",
   "license": "MIT",
   "repository": "github:inchworld/tenon",
