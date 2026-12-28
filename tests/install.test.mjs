@@ -58,11 +58,20 @@ test('A/B/E | independent npm Git installs, target switches, update, npm ci roll
   }
   write(a + '/assets/Probe.ts', read(pkg + '/tests/creator/Probe.ts'))
   write(a + '/assets/units.ts', 'export const units: Record<string,string> = {}')
-  const examples = ['start', 'reward', 'settings', 'release', 'migrate', 'leaderboard', 'autosave']
+  const examples = [
+    'start',
+    'reward',
+    'settings',
+    'release',
+    'migrate',
+    'leaderboard',
+    'autosave',
+    'optimization',
+  ]
   for (const file of examples)
     write(
       a + '/assets/' + file + '.ts',
-      read(source + '/examples/' + file + '.ts').replaceAll(/\.\.\/modules\/\w+\/index/g, './tenon-api'),
+      read(source + '/examples/' + file + '.ts').replaceAll(/\.\.\/modules\/[\w-]+\/index/g, './tenon-api'),
     )
   write(
     a + '/tsconfig.json',

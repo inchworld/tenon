@@ -22,9 +22,10 @@ export function createPages(parent: Node, capacity = Infinity) {
     cache.delete(prefab)
     if (node !== active?.node && node.isValid) node.destroy()
   }
-  function clearCache() {
+  function trim(keep = 0) {
+    if (!Number.isSafeInteger(keep) || keep < 0) throw RangeError('Invalid page capacity')
     const errors = []
-    for (const prefab of Array.from(cache.keys())) {
+    for (const prefab of Array.from(cache.keys()).slice(0, Math.max(0, cache.size - keep))) {
       try {
         evict(prefab)
       } catch (error) {
@@ -32,6 +33,9 @@ export function createPages(parent: Node, capacity = Infinity) {
       }
     }
     if (errors.length) throw errors[0]
+  }
+  function clearCache() {
+    trim()
   }
   function detach(node: Node, prefab: Prefab, cached: boolean) {
     try {
@@ -71,6 +75,10 @@ export function createPages(parent: Node, capacity = Infinity) {
     },
     evict,
     clearCache,
+    trim,
+    get cached() {
+      return cache.size
+    },
     mount(prefab: Prefab, bind: (node: Node, reused: boolean) => void | (() => void), keep = false) {
       if (disposed) throw Error('Pages disposed')
       const ticket = clear(prefab)
@@ -92,7 +100,7 @@ export function createPages(parent: Node, capacity = Infinity) {
         if (active === page) {
           const release = bind(node, reused)
           if (active === page) page.release = release || undefined
-          else release?.()
+          else if (typeof release === 'function') release()
         }
         return node
       } catch (error) {

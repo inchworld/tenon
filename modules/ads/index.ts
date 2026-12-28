@@ -28,6 +28,12 @@ export interface RewardedResult {
   readonly requestId: string
   readonly code?: string
 }
+export interface AdDiagnostic extends RewardedResult {
+  readonly loadMs: number
+  /** Includes time watching, starting at show(). */
+  readonly showMs: number
+  readonly totalMs: number
+}
 export interface RewardedAds {
   isSupported(placement?: string): boolean
   showRewarded(placement: string, onShown?: () => void): Promise<RewardedResult>
@@ -46,6 +52,8 @@ export function createAds(
     clock?: Clock
     /** Start show() in the click handler. Retry once after loading a cold instance. */
     showFirst?: boolean
+    now?: () => number
+    diagnostic?: (event: AdDiagnostic) => void
   } = {},
 ): RewardedAds {
   const explicit = configured(config)
@@ -72,12 +80,46 @@ export function createAds(
       (key === undefined ? !explicit || Object.keys(units ?? {}).some(unit) : !!unit(key)),
     showRewarded(placement, onShown) {
       const requestId = String(++sequence)
-      const result = (status: RewardedStatus, code?: string): RewardedResult => ({
-        status,
-        requestId,
-        placement,
-        ...(code ? { code } : {}),
-      })
+      const now = () => {
+        if (!options.diagnostic) return 0
+        try {
+          const time = options.now?.() ?? Date.now()
+          return Number.isFinite(time) ? time : 0
+        } catch {
+          return 0
+        }
+      }
+      const began = now()
+      let phase: 'load' | 'show' | undefined,
+        changed = began,
+        loadMs = 0,
+        showMs = 0
+      function mark(next?: typeof phase) {
+        const end = now(),
+          elapsed = Math.max(0, end - changed)
+        if (phase === 'load') loadMs += elapsed
+        if (phase === 'show') showMs += elapsed
+        phase = next
+        changed = end
+      }
+      const result = (status: RewardedStatus, code?: string): RewardedResult => {
+        const value = {
+          status,
+          requestId,
+          placement,
+          ...(code ? { code } : {}),
+        }
+        if (options.diagnostic) {
+          mark()
+          const event = { ...value, loadMs, showMs, totalMs: Math.max(0, changed - began) }
+          try {
+            void Promise.resolve(options.diagnostic(event)).catch(() => {})
+          } catch {
+            /* Observation cannot change eligibility. */
+          }
+        }
+        return value
+      }
       if (disposed) return Promise.resolve(result('disposed'))
       const id = unit(placement)
       if (!host || !id) return Promise.resolve(result('unavailable'))
@@ -145,6 +187,7 @@ export function createAds(
           const show = () => {
             if (scope.disposed) return
             showing = true
+            mark('show')
             return video.show().then(() => {
               if (scope.disposed) return
               interrupted.delete(video)
@@ -154,6 +197,7 @@ export function createAds(
           const load = () => {
             if (scope.disposed) return
             showing = false
+            mark('load')
             return video.load().then(show)
           }
           if (options.showFirst) void show()?.catch(load).catch(fail)

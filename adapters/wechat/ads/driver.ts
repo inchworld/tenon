@@ -9,7 +9,7 @@ export const driver: AdDriver = {
   },
   reset(video) {
     retired.add(video)
-    void video.destroy?.()?.catch(() => {
+    void Promise.resolve(video.destroy?.()).catch(() => {
       // A failed asynchronous destroy never makes this instance reusable.
     })
   },
