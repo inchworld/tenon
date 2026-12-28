@@ -2,14 +2,14 @@
 
 Cocos Creator 3.8 的轻量 TypeScript 基础层。Creator 3.8.8、Node 24、npm、Git。MIT。
 
-**1.3.0** 减少进度更新、分块读写、存档重试和工程检查中的重复工作。详见[同机实测](https://github.com/inchworld/tenon/blob/v1.3.0/tests/incremental-results.md)和[升级说明](CHANGELOG.md)。微信、抖音的真实广告、录屏、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。
+**1.4.0** 新增可选的性能分级、分帧预热、Prefab 池、阶段计时、弹窗分组、广告诊断和实验配置。参阅[接入示例](examples/optimization.ts)和[升级说明](CHANGELOG.md)。微信、抖音的真实广告、录屏、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。
 
 ## 接入
 
 在游戏目录安装固定标签，也可将标签替换为已审核的完整提交。
 
 ```sh
-npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.3.0
+npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.4.0
 ```
 
 合并 `"tenon": "tenon"` 到 package.json 的 scripts，保留 Creator 设置。提交声明和 package-lock.json。游戏 .gitignore 追加 `/node_modules/`、`/assets/tenon/`、`/assets/tenon.meta`、`/.tenon/`，每行一项。
@@ -55,6 +55,43 @@ export type { RewardedResult } from './tenon/ads/index'
 | 低端机掉帧 | `metrics.frameStats`、`performance.FrameRate`、可选 `pool.createPool` · [pacing](examples/release.ts) | 记录慢帧，检查降档、交互恢复和资源回收。 |
 
 例如在 `assets/tenon-api.ts` 导出 `export { createAds, type RewardedAds, type RewardedResult } from './tenon/ads/index'`，同级游戏脚本使用 `import { createAds, type RewardedAds, type RewardedResult } from './tenon-api'`。表中的模块前缀用来定位目录。
+
+### 可选的性能和运营能力
+
+以下接口从 1.4.0 开始提供。完整接入见 [optimization.ts](examples/optimization.ts)。在游戏的 `assets/tenon-api.ts` 中按需选用下列导出。
+
+```ts
+export { createQuality, type QualityBudget, type QualityTier } from './tenon/quality/index'
+export { warmup, type WarmupTask, type WarmupResult } from './tenon/warmup/index'
+export { createPrefabPool } from './tenon/prefab-pool/index'
+export { createPool } from './tenon/pool/index'
+export { frameStats } from './tenon/metrics/index'
+export { createTimings } from './tenon/timing/index'
+export { createUI } from './tenon/ui/index'
+export { createPages } from './tenon/pages/index'
+export { createAds, type AdDiagnostic } from './tenon/ads/index'
+export { createConfigSource, experimentGroup } from './tenon/experiments/index'
+```
+
+**性能分级**。用 `createQuality({ startupMs, memoryMB, onChange })` 建立场景预算。可显式指定 initial。缺少数据时以 medium 开始。启动达到 5 秒或内存不超过 2048 MB 时初始为 low，内存至少 6144 MB 且启动不超过 2 秒时为 high。每个前台采样窗口调用一次 `quality.sample(stats.read(), 60)`，随后重置帧统计。30 FPS 目标传 30。连续两个过载窗口降一档，连续五个健康窗口升一档。微信和抖音宿主支持内存告警时自动降至 low，其他入口可调用 pressure()。退出时 dispose()。预算只提供建议值，游戏按需调整特效数量、裁减缓存和启动后续任务。可用 budgets 覆盖默认值。
+
+| 档位 | 并发 | 特效倍率 | 页面数 | 空闲池倍率 |
+| --- | ---: | ---: | ---: | ---: |
+| low | 1 | 0.4 | 1 | 0.25 |
+| medium | 2 | 0.75 | 2 | 0.5 |
+| high | 4 | 1 | 4 | 1 |
+
+**资源预热**。轻量预载仍用 asset.preload。分帧用 `const batch = warmup(tasks, { concurrency: 2, perFrame: 2, timeoutMs: 5000, progress })`。每个任务提供唯一 key、可选 group 和 priority，以及 run(cancelled)。优先级大的先启动，同级按输入顺序执行。默认并发 3，每个绘制间隔最多启动 3 项，每项从启动起计时 10 秒。进度回调依次接收结果、已结束数和总数。`await batch.done` 按输入顺序返回 ready、failed、timeout 或 cancelled。调用 batch.cancel(group) 取消一组，省略组名取消整批。已开始的引擎加载可能继续执行，超时会释放调度名额。绑定前调用 cancelled()，失效时释放迟到的资源租用。停止绘制期间不会自动开始下一帧任务，切场景记得取消。
+
+**对象池**。`createPool` 增加 valid、prewarm(n)、trim(keep) 和 stats()。预热目标和裁减上限按空闲数量计算，trim 不影响正在借用的对象。stats 提供创建、借出、峰值、空闲、命中、销毁统计。Prefab 池用 `createPrefabPool({ load: () => assets.acquire(path, Prefab), capacity, reset })`，等待 ready()、prewarm() 或 borrow()。归还时框架先移出父节点，reset 负责停动画、解绑监听和复原状态。先销毁池，再释放资源所有者。
+
+**性能监控**。`frameStats(60).read()` 保留原字段及超过 34 ms 的慢帧定义。对同一实例调用 budget() 可读超目标帧数、最长连续超预算帧数及超过 50、100、200 ms 的累计次数。帧预算包含 0.5 ms 计时容差。修改目标后新建采样器。阶段计时用 `const end = timings.start('page.mount')`，在 finally 中调用 end()。同名计时可重叠，read() 按名称返回次数、总耗时、均值和最慢耗时。使用有限个固定名称，reset() 会使上一轮未完成的计时失效。
+
+**弹窗与页面**。createUI 的 group 让不同组并行，同组按 priority 从大到小排队，同优先级先进先出。已开始的加载和显示不会被抢占。policy 为 exclusive 时，若同组已占用，本次请求直接返回 false。相同 key 仍共用同一请求。退出页面调用 closeGroup(group)，迟到的面板自动释放。原 queue 选项仍使用默认队列。pages.trim(n) 按最近使用顺序保留 n 个缓存，当前可见页被移出缓存后等到切页再销毁。
+
+**广告和实验**。createAds 的第二参数可提供 diagnostic(event)，每次请求结束回调一次，包含 requestId、placement、status、可选 code、loadMs、showMs 和 totalMs。showMs 从调用 show 开始，包含观看和首次失败重试的展示耗时。诊断不会自动上报。正式统计请区分模拟环境，过滤错误文本中的敏感内容。发奖仍由游戏确认完播和当前领取资格。
+
+`createConfigSource({ defaults, valid, fetch, cache })` 由游戏注入异步请求和可选的同步读写缓存。每个环境、配置键使用独立实例。refresh() 合并并发请求，默认超时 5 秒。响应为 `{ version, expiresAt, data }`，版本为递增正整数，过期时间按 Unix 毫秒计算。同版本只接受内容序列化一致且有效期不缩短的续期。失败、版本回退或数据无效时优先使用未过期缓存，再用校验通过的 defaults。返回只读 data、version 及来源 remote、cache 或 default。需要回滚时用更高版本发布已知可用配置。实验分组用 `experimentGroup(key, subject, groups)`，同一实验保持分组名称、顺序、整数权重和本地匿名标识稳定。采集曝光和发放奖励由游戏决定。
 
 ### 休闲游戏自动存档
 

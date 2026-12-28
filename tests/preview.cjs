@@ -129,6 +129,59 @@ async function preview(directory, inspect) {
     }
     const muted = 'TENON_STATE {"music":0.6,"effects":0.4,"muted":true}'
     await checkMask(page)
+    const services = await page.evaluate(async () => {
+      const api = await System.import('chunks:///_virtual/tenon-api.ts')
+      const { Prefab } = await System.import('cc')
+      const assets = api.createAssets()
+      const pool = api.createPrefabPool({
+        capacity: 2,
+        load: () => assets.acquire('Panel', Prefab),
+        reset: () => {},
+      })
+      const quality = api.createQuality({ initial: 'high' })
+      const times = api.createTimings()
+      const end = times.start('warmup')
+      try {
+        const batch = api.warmup(
+          [1, 2].map((n) => ({ key: String(n), run: () => pool.prewarm(n) })),
+          { perFrame: 1, concurrency: 1 },
+        )
+        const results = await batch.done
+        end()
+        const node = await pool.borrow()
+        pool.release(node)
+        quality.pressure()
+        const stats = api.frameStats(60)
+        stats.sample(25)
+        const group = api.experimentGroup('test', 'player', [{ name: 'a', weight: 1 }])
+        const ads = api.createAds(
+          { mode: 'disabled', units: { test: '' } },
+          {
+            diagnostic: (event) => {
+              observed = event.status
+            },
+          },
+        )
+        let observed
+        await ads.showRewarded('test')
+        ads.dispose()
+        return [
+          results.map((r) => r.status),
+          pool.stats().hits,
+          quality.tier,
+          times.read()[0].count,
+          stats.budget().over,
+          group,
+          observed,
+        ]
+      } finally {
+        quality.dispose()
+        pool.dispose()
+        assets.dispose()
+      }
+    })
+    assert.deepEqual(services, [['ready', 'ready'], 1, 'low', 1, 1, 'a', 'unavailable'])
+    console.log('Quality, frame warmup, prefab pool, timing, experiment and ad diagnostics OK')
     await click(456, muted)
     await click(526, 'BONUS_RESULT unavailable')
     await click(666, 'TENON_READY web 3 First true')

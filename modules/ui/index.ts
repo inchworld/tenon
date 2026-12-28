@@ -10,6 +10,10 @@ export interface Popup {
   layer?: string
   mask?: boolean
   queue?: boolean
+  /** Named groups serialize independently. Higher priorities run first after the active panel. */
+  group?: string
+  priority?: number
+  policy?: 'queue' | 'exclusive'
 }
 // Even a synchronous loader failure must advance the queue on a fresh stack.
 function loadPanel(load: Popup['load']) {
@@ -21,14 +25,18 @@ function loadPanel(load: Popup['load']) {
 }
 /** One controller per scene. A key identifies one queued, loading or visible popup. */
 export function createUI() {
-  type Entry = Pick<Popup, 'key' | 'load' | 'layer' | 'mask'> & {
+  type Entry = Pick<Popup, 'key' | 'load' | 'layer' | 'mask' | 'group'> & {
+    line?: Entry[]
+    priority: number
     ready: Promise<boolean>
     resolve(open: boolean): void
     reject(e: unknown): void
     cleanup?: Release
   }
   const entries = new Map<string, Entry>()
-  const queue: Entry[] = []
+  const defaultGroup = Symbol()
+  const groups = new Map<string | symbol, Entry[]>()
+  const closing = new Set<string>()
   let disposed = false
   async function start(entry: Entry) {
     const { load, key, layer = 'popup', mask = true } = entry
@@ -61,14 +69,17 @@ export function createUI() {
     if (!entry) return
     entries.delete(key)
     entry.resolve(false)
+    const queue = entry.line ?? []
     const index = queue.indexOf(entry)
     if (index >= 0) queue.splice(index, 1)
+    if (entry.line && !queue.length) groups.delete(entry.group ?? defaultGroup)
     // Cleanup can open or close popups and start a different queue head.
     const next = index === 0 ? queue[0] : undefined
     try {
       entry.cleanup?.()
     } finally {
-      if (!disposed && next && queue[0] === next) void start(next)
+      if (!disposed && next && queue[0] === next && (entry.group === undefined || !closing.has(entry.group)))
+        void start(next)
     }
   }
   return {
@@ -78,18 +89,40 @@ export function createUI() {
       const old = entries.get(key)
       if (old) return old.ready
       // A caller can reuse its options while this popup waits in the queue.
-      const { load, layer, mask, queue: queued } = options
+      const { load, layer, mask, group, priority = 0, policy } = options
+      if (!Number.isFinite(priority) || (group !== undefined && !group.trim()))
+        throw Error('Invalid popup options')
+      if (group !== undefined && closing.has(group)) return Promise.resolve(false)
+      const id = group ?? defaultGroup
+      const line = options.queue || group !== undefined || policy ? (groups.get(id) ?? []) : undefined
+      if (policy === 'exclusive' && line?.length) return Promise.resolve(false)
       let resolve!: Entry['resolve'], reject!: Entry['reject']
       const ready = new Promise<boolean>((yes, no) => {
         resolve = yes
         reject = no
       })
-      const entry = { key, load, layer, mask, ready, resolve, reject }
+      const entry = { key, load, layer, mask, group, priority, line, ready, resolve, reject }
       entries.set(key, entry)
-      if (!queued || queue.push(entry) === 1) void start(entry)
+      if (line) {
+        groups.set(id, line)
+        let index = line.length
+        while (index > 1 && line[index - 1].priority < priority) index--
+        line.splice(index, 0, entry)
+      }
+      if (!line || line.length === 1) void start(entry)
       return ready
     },
     close,
+    closeGroup(group: string) {
+      const line = groups.get(group)
+      if (!line || closing.has(group)) return
+      closing.add(group)
+      try {
+        for (const item of line.slice().reverse()) close(item.key)
+      } finally {
+        closing.delete(group)
+      }
+    },
     get count() {
       return entries.size
     },
