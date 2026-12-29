@@ -11,6 +11,14 @@ export interface ConfigSelection<T> {
   version: number
   data: ReadonlyConfig<T>
 }
+export type ConfigReason = 'accepted' | 'timeout' | 'fetch' | 'invalid' | 'expired' | 'rollback' | 'conflict'
+export interface ConfigDecision {
+  source: ConfigSelection<unknown>['source']
+  version: number
+  reason: ConfigReason
+  attempts: number
+  cacheError?: 'read' | 'write'
+}
 /** JSON only. Use one instance per environment/key. No network or persistence without injection. */
 export function createConfigSource<T>(options: {
   defaults: T
@@ -18,11 +26,17 @@ export function createConfigSource<T>(options: {
   fetch: () => Promise<unknown>
   cache?: { read(): unknown; write(value: ConfigVersion<T>): void }
   timeoutMs?: number
+  /** Bounded delays after transient failures. No retries by default. */
+  retryDelaysMs?: readonly number[]
+  onDecision?: (decision: ConfigDecision) => void
   clock?: Clock
   now?: () => number
 }) {
   const { now = Date.now, clock = realClock, timeoutMs = 5000, valid, cache } = options
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw Error('Invalid config timeout')
+  const delays = Array.from(options.retryDelaysMs ?? [])
+  if (delays.length > 5 || delays.some((d) => !Number.isSafeInteger(d) || d < 0 || d > 60000))
+    throw Error('Invalid retry delays')
   let last: ConfigVersion<T> | undefined, pending: Promise<ConfigSelection<T>> | undefined
   function parse(raw: unknown) {
     const row = JSON.parse(JSON.stringify(raw)) as ConfigVersion<T>
@@ -37,44 +51,88 @@ export function createConfigSource<T>(options: {
     return row
   }
   async function refresh(): Promise<ConfigSelection<T>> {
+    let cacheError: ConfigDecision['cacheError']
     if (!last && cache)
       try {
-        last = parse(cache.read())
+        const saved = cache.read()
+        if (saved != null) last = parse(saved)
       } catch {
-        /* Corrupt or absent cache. */
+        cacheError = 'read'
       }
-    let source: ConfigSelection<T>['source'] = 'cache'
-    let cancel: (() => void) | undefined
-    try {
-      const deadline = new Promise<never>((_, reject) => {
-        cancel = clock.after(timeoutMs, () => reject(Error('Config timeout')))
-      })
-      const raw = await Promise.race([deadline, Promise.resolve().then(() => options.fetch())])
-      const row = parse(raw)
+    let reason: ConfigReason = 'fetch',
+      attempts = 0
+    for (;;) {
+      let cancel: (() => void) | undefined
+      const timeout = Error('Config timeout')
+      let raw: unknown
+      attempts++
+      try {
+        const deadline = new Promise<never>((_, reject) => {
+          cancel = clock.after(timeoutMs, () => reject(timeout))
+        })
+        raw = await Promise.race([deadline, Promise.resolve().then(() => options.fetch())])
+      } catch (error) {
+        reason = error === timeout ? 'timeout' : 'fetch'
+        if (attempts > delays.length) break
+        cancel?.()
+        cancel = undefined
+        await new Promise<void>((resume) => {
+          let off: (() => void) | undefined
+          off = clock.after(delays[attempts - 1], () => {
+            off?.()
+            resume()
+          })
+        })
+        continue
+      } finally {
+        cancel?.()
+      }
+      let row: ConfigVersion<T>
+      try {
+        row = parse(raw)
+      } catch {
+        reason = 'invalid'
+        break
+      }
+      if (row.expiresAt <= now()) {
+        reason = 'expired'
+        break
+      }
+      if (last && row.version < last.version) {
+        reason = 'rollback'
+        break
+      }
       if (
-        row.expiresAt > now() &&
-        (!last ||
-          row.version > last.version ||
-          (row.version === last.version &&
-            row.expiresAt >= last.expiresAt &&
-            JSON.stringify(row.data) === JSON.stringify(last.data)))
+        last &&
+        row.version === last.version &&
+        (row.expiresAt < last.expiresAt || JSON.stringify(row.data) !== JSON.stringify(last.data))
       ) {
-        last = row
-        source = 'remote'
-        try {
-          cache?.write(JSON.parse(JSON.stringify(row)))
-        } catch {
-          /* A fresh value remains usable in memory. */
-        }
+        reason = 'conflict'
+        break
       }
-    } catch {
-      /* Invalid, timed out or offline. */
-    } finally {
-      cancel?.()
+      last = row
+      reason = 'accepted'
+      try {
+        cache?.write(JSON.parse(JSON.stringify(row)))
+      } catch {
+        cacheError = 'write'
+      }
+      break
     }
     const selected = last && last.expiresAt > now() ? last : undefined
     const data = await loadConfig(async () => (selected ? selected.data : options.defaults), valid)
-    return { source: selected ? source : 'default', version: selected?.version ?? 0, data }
+    const source: ConfigDecision['source'] = !selected
+      ? 'default'
+      : reason === 'accepted'
+        ? 'remote'
+        : 'cache'
+    const version = selected?.version ?? 0
+    try {
+      void Promise.resolve(
+        options.onDecision?.({ source, version, reason, attempts, ...(cacheError ? { cacheError } : {}) }),
+      ).catch(() => {})
+    } catch {}
+    return { source, version, data }
   }
   return {
     refresh() {
@@ -83,6 +141,51 @@ export function createConfigSource<T>(options: {
         .finally(() => {
           pending = undefined
         }))
+    },
+  }
+}
+
+/** One owner per experiment and subject. Stage only validated selections. */
+export function createExperiment<T extends string>(options: {
+  key: string
+  subject: string
+  control: T
+  onExposure?: (event: { key: string; version: number; group: T }) => void
+}) {
+  const { key, subject, control } = options
+  let staged: { version: number; group: T } = { version: 0, group: control },
+    active = staged,
+    exposed = -1,
+    latest = 0
+  return {
+    stage(version: number, groups: readonly { name: T; weight: number }[]) {
+      if (!Number.isSafeInteger(version) || version <= latest) return false
+      const group = experimentGroup(key, subject, groups)
+      latest = version
+      staged = { version, group }
+      return true
+    },
+    /** Emergency shutoff takes effect now. Only a newer version can enable the experiment again. */
+    disable() {
+      active = staged = { version: 0, group: control }
+    },
+    beginRound() {
+      active = staged
+      return active.group
+    },
+    get group() {
+      return active.group
+    },
+    get version() {
+      return active.version
+    },
+    expose() {
+      if (!active.version || exposed === active.version) return false
+      exposed = active.version
+      try {
+        void Promise.resolve(options.onExposure?.({ key, ...active })).catch(() => {})
+      } catch {}
+      return true
     },
   }
 }

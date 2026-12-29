@@ -1,3 +1,4 @@
+import { realClock, type Clock } from '../core/index'
 import { assetManager, resources, Asset, AssetManager } from 'cc'
 export interface Lease<T> {
   readonly value: T
@@ -12,10 +13,12 @@ function shared<T>(tasks: Map<string, Promise<T>>, key: string, start: () => Pro
   const pending = tasks.get(key)
   if (pending) return pending
   let resolve!: (value: Promise<T>) => void, reject!: (error: unknown) => void
-  const task = new Promise<T>((yes, no) => {
+  const task: Promise<T> = new Promise<T>((yes, no) => {
     resolve = yes
     reject = no
-  }).finally(() => tasks.delete(key))
+  }).finally(() => {
+    if (tasks.get(key) === task) tasks.delete(key)
+  })
   tasks.set(key, task)
   try {
     resolve(start())
@@ -34,15 +37,67 @@ function bundle(name: string) {
     )
   })
 }
-const load: Loader = async (name, path, type) => {
-  const b = await bundle(name)
-  return new Promise((resolve, reject) =>
-    b.load(path, type, (err, data) => (err ? reject(err) : resolve(data))),
-  )
+export interface AssetOptions {
+  /** Per attempt, including bundle loading. Zero disables the timer. */
+  timeoutMs?: number
+  retries?: number
+  clock?: Clock
 }
 
-/** One owner per scene. Each lease pins its asset until release or scene disposal. */
-export function createAssets(loader: Loader = load) {
+/** One owner per scene. A timed-out request is no longer eligible for sharing. */
+export function createAssets(loader?: Loader, options: AssetOptions = {}) {
+  const { timeoutMs = 10000, retries = 0, clock = realClock } = options
+  if (
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 0 ||
+    !Number.isSafeInteger(retries) ||
+    retries < 0 ||
+    retries > 5
+  )
+    throw Error('Invalid asset limits')
+  const pendingStops = new Set<() => void>()
+  async function request<T extends Asset>(name: string, path: string, type: AssetType<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      if (disposed) throw Error('Assets disposed')
+      let expired = false,
+        dependency: Promise<AssetManager.Bundle> | undefined
+      let stop: (() => void) | undefined, abort: (() => void) | undefined
+      try {
+        return await new Promise<T>((resolve, reject) => {
+          abort = () => {
+            expired = true
+            stop?.()
+            reject(Error('Assets disposed'))
+          }
+          pendingStops.add(abort)
+          if (timeoutMs)
+            stop = clock.after(timeoutMs, () => {
+              expired = true
+              if (dependency && loading.get(name) === dependency) loading.delete(name)
+              reject(Error('Asset timeout'))
+            })
+          if (expired) return
+          if (loader) {
+            void Promise.resolve(loader(name, path, type)).then(resolve, reject)
+            return
+          }
+          dependency = bundle(name)
+          void dependency
+            .then((b) => {
+              if (expired) return
+              if (disposed) throw Error('Assets disposed')
+              b.load(path, type, (err, data) => (err ? reject(err) : resolve(data)))
+            })
+            .catch(reject)
+        })
+      } catch (error) {
+        if (attempt >= retries) throw error
+      } finally {
+        if (abort) pendingStops.delete(abort)
+        stop?.()
+      }
+    }
+  }
   const pending = new Map<Function, Map<string, Promise<Asset>>>()
   const live = new Set<() => void>()
   let disposed = false
@@ -52,7 +107,7 @@ export function createAssets(loader: Loader = load) {
       let queue = pending.get(type)
       if (!queue) pending.set(type, (queue = new Map()))
       const key = JSON.stringify([name, path])
-      const value = (await shared(queue, key, () => loader(name, path, type))) as T
+      const value = (await shared(queue, key, () => request(name, path, type))) as T
       value.addRef()
       const release = () => {
         if (live.delete(release)) value.decRef()
@@ -67,6 +122,8 @@ export function createAssets(loader: Loader = load) {
     dispose() {
       if (disposed) return
       disposed = true
+      for (const cancel of pendingStops) cancel()
+      pendingStops.clear()
       const errors = []
       for (const release of live) {
         try {
@@ -86,28 +143,50 @@ export async function preload<T>(
   load: (item: T) => Promise<unknown>,
   concurrency = 3,
   constrained = () => false,
+  options: { deadlineMs?: number; clock?: Clock } = {},
 ) {
   if (!Number.isInteger(concurrency) || concurrency < 1) throw RangeError('Invalid concurrency')
+  const { deadlineMs, clock = realClock } = options
+  if (deadlineMs !== undefined && (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0))
+    throw Error('Invalid preload deadline')
   const failed: T[] = []
+  let closed = false
+  const completed = new Set<number>()
   let next = 0
   let running = 0
-  async function start(item: T) {
+  async function start(i: number) {
     try {
-      await load(item)
+      await load(items[i])
+      if (deadlineMs && !closed) completed.add(i)
     } catch {
-      failed.push(item)
+      if (!closed) failed.push(items[i])
     }
   }
   // Each load gets one completion callback, even when a sibling stalls.
   return new Promise<T[]>((resolve, reject) => {
+    let stop: (() => void) | undefined
+    stop = deadlineMs
+      ? clock.after(deadlineMs, () => {
+          closed = true
+          stop?.()
+          resolve(items.filter((_, i) => !completed.has(i)))
+        })
+      : undefined
     function fill() {
+      if (closed) return
       try {
         while (next < items.length && running < (constrained() ? 1 : concurrency)) {
           running++
-          void start(items[next++]).then(done)
+          void start(next++).then(done)
         }
-        if (!running) resolve(failed)
+        if (!running) {
+          closed = true
+          stop?.()
+          resolve(failed)
+        }
       } catch (error) {
+        closed = true
+        stop?.()
         next = items.length
         reject(error)
       }

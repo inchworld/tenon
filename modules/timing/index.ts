@@ -1,3 +1,24 @@
+/** Relative scene milestones. Pass a launch timestamp in the same clock domain if available. */
+export function createStartup(now: () => number = Date.now, start = now()) {
+  const marks = new Map<string, number>()
+  let interrupted = false
+  return {
+    mark(name: string) {
+      if (!name.trim() || marks.has(name)) return false
+      const elapsed = now() - start
+      if (!Number.isFinite(elapsed) || elapsed < 0) return false
+      marks.set(name, elapsed)
+      return true
+    },
+    interrupt() {
+      interrupted = true
+    },
+    read() {
+      return { interrupted, marks: Array.from(marks, ([name, ms]) => ({ name, ms })) }
+    },
+  }
+}
+
 /** Concurrent spans can share a name. No per-event history is retained. */
 export function createTimings(now: () => number = Date.now) {
   const stats = new Map<string, { count: number; totalMs: number; worstMs: number }>()

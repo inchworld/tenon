@@ -138,6 +138,31 @@ async function preview(directory, inspect) {
         load: () => assets.acquire('Panel', Prefab),
         reset: () => {},
       })
+      const jobs = api.createScheduler(),
+        startup = api.createStartup(),
+        log = api.createDiagnostics()
+      const v = api.createVirtualList({
+        rowHeight: 10,
+        create: () => ({}),
+        bind: () => {},
+        recycle: () => {},
+        destroy: () => {},
+      })
+      jobs.schedule({
+        run() {
+          startup.mark('ready')
+          log.record('test', 'ready')
+          v.update(100, 0, 30)
+        },
+      })
+      jobs.runFrame(20)
+      const binding = v.at(0)
+      if (v.count !== 3 || !binding.valid() || log.read().length !== 1 || startup.read().marks.length !== 1)
+        throw Error('Runtime services')
+      v.update(100, 100, 30)
+      if (binding.valid()) throw Error('Stale binding')
+      jobs.dispose()
+      v.dispose()
       const quality = api.createQuality({ initial: 'high' })
       const times = api.createTimings()
       const end = times.start('warmup')

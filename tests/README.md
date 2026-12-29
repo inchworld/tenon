@@ -2,6 +2,10 @@
 
 本页随 npm 包提供。下列测试脚本、回放补丁和 Creator 工程模板只在源码仓库中提供。复验框架时检出游戏 package-lock.json 中锁定的完整提交，在仓库根目录运行命令。接入游戏时按 [README](../README.md) 执行同步、检查、游戏类型检查和行为验证。
 
+## 1.5.0 回归
+
+执行 `node --test tests/runtime15.test.mjs`，覆盖资源与 bundle 悬挂、预热整体超时、内存告警冷却、调度时间预算、异步列表失效、诊断与启动、弹窗退出与迟到回调、配置回退与实验冻结。使用原有 Creator 和共享浏览器流程验证打包后的接口。
+
 ## 性能和运营模块
 
 用 `node --test tests/optimization.test.mjs tests/diagnostics.test.mjs` 复验设备分级、内存告警、预热取消和超时、Prefab 租用、组内互斥、缓存淘汰、阶段计时、诊断异常及实验配置回退。npm test 同时检查 strict 开关。Creator Web 构建通过共享浏览器验证预热跨帧、真实 Prefab 实例复用和诊断回调。

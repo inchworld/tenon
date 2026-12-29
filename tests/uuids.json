@@ -137,6 +137,12 @@
     "modules/viewport.meta": "98bad2a6-deae-4089-805f-5325904c27e7",
     "modules/viewport/index.ts.meta": "a78e0937-3067-436e-b17c-90222d88f140",
     "modules/warmup.meta": "7ec14e3b-c900-4d04-9086-3d69225498e9",
-    "modules/warmup/index.ts.meta": "f6e79707-6c10-4cf0-931d-d1bbecb24cd2"
+    "modules/warmup/index.ts.meta": "f6e79707-6c10-4cf0-931d-d1bbecb24cd2",
+    "modules/scheduler.meta": "091efc43-feb6-4d9d-bb7e-348be7fbb99a",
+    "modules/scheduler/index.ts.meta": "0e2f8ee4-c13d-467e-a411-0c0ab05be804",
+    "modules/virtual-list.meta": "2e0152cb-c57b-4733-a5bd-6011e858446c",
+    "modules/virtual-list/index.ts.meta": "6b942b5e-f417-4759-b03e-380d845f3153",
+    "modules/diagnostics.meta": "09d6f2b0-5c50-4967-85b8-9bac38078612",
+    "modules/diagnostics/index.ts.meta": "c94157d8-1130-4eda-a9f7-0507a796c35d"
   }
 }

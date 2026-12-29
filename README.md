@@ -2,6 +2,8 @@
 
 Cocos Creator 3.8 的轻量 TypeScript 基础层。Creator 3.8.8、Node 24、npm、Git。MIT。
 
+**1.5.0** 合并资源加载、性能分级、弹窗超时与实验回退修复，新增按帧调度、虚拟列表、诊断和启动计时。参阅[运行时示例](examples/runtime.ts)和[迁移说明](CHANGELOG.md)。
+
 **1.4.0** 新增可选的性能分级、分帧预热、Prefab 池、阶段计时、弹窗分组、广告诊断和实验配置。参阅[接入示例](examples/optimization.ts)和[升级说明](CHANGELOG.md)。微信、抖音的真实广告、录屏、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。
 
 ## 接入
@@ -9,7 +11,7 @@ Cocos Creator 3.8 的轻量 TypeScript 基础层。Creator 3.8.8、Node 24、npm
 在游戏目录安装固定标签，也可将标签替换为已审核的完整提交。
 
 ```sh
-npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.4.0
+npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.5.0
 ```
 
 合并 `"tenon": "tenon"` 到 package.json 的 scripts，保留 Creator 设置。提交声明和 package-lock.json。游戏 .gitignore 追加 `/node_modules/`、`/assets/tenon/`、`/assets/tenon.meta`、`/.tenon/`，每行一项。
@@ -55,6 +57,21 @@ export type { RewardedResult } from './tenon/ads/index'
 | 低端机掉帧 | `metrics.frameStats`、`performance.FrameRate`、可选 `pool.createPool` · [pacing](examples/release.ts) | 记录慢帧，检查降档、交互恢复和资源回收。 |
 
 例如在 `assets/tenon-api.ts` 导出 `export { createAds, type RewardedAds, type RewardedResult } from './tenon/ads/index'`，同级游戏脚本使用 `import { createAds, type RewardedAds, type RewardedResult } from './tenon-api'`。表中的模块前缀用来定位目录。
+
+### 1.5.0 运行时扩展
+
+新增功能均按需导入。以下名称对应 `assets/tenon-api.ts` 的具名导出，[完整示例](examples/runtime.ts)包含场景回收。
+
+| 模块 | 用法 |
+|---|---|
+| [scheduler](modules/scheduler/index.ts) | `createScheduler()` 的 schedule 接收 run、priority、group 和 maxWaitMs。每帧调用 runFrame(预算毫秒, 最低优先级)。run 返回 false 表示下一帧继续。超期任务可在预算为零时执行一步，优先级过滤仍生效。耗时任务需主动拆成同步小步，调度器不能抢占正在运行的工作。cancel(group) 和 dispose 清除队列。 |
+| [virtual-list](modules/virtual-list/index.ts) | `createVirtualList` 用固定行高、列数和缓冲行维护可视区。update(总数, 偏移, 视口高度, 强制刷新) 后用 at、visibleRatio、offsetFor 查询绑定、可见比例和滚动位置。数据换序请强制刷新。异步写入前调用 binding.valid()。节点创建、定位、复原、销毁由游戏使用 Prefab 实现。 |
+| [diagnostics](modules/diagnostics/index.ts) | `createDiagnostics` 仅收模块与错误码，附加上下文仅允许 page、tier、version。使用固定的非敏感标识，禁止传入玩家信息。按模块和错误码合并，默认最近 32 类，每分钟最多向可选 report 发送 10 次，本身不联网。 |
+| [timing](modules/timing/index.ts) | `createStartup(now, start)` 从同一时钟的起点记录首次 mark，切后台调用 interrupt 标记样本，read 返回相对毫秒。没有引擎前时间戳时只标作场景启动耗时。 |
+| [asset](modules/asset/index.ts) | `createAssets(loader, {timeoutMs,retries})` 默认单次 10 秒，0 关闭，最多额外重试 5 次，默认 0。失败后可重新获取。preload 第五参数和 warmup 第二参数可传 deadlineMs。前者在到期时返回所有未成功项，后者标记未完成任务为 timeout。引擎请求可能继续，绑定前做失效检查。 |
+| [quality](modules/quality/index.ts) | pressureCooldownMs 设置内存告警后的升档冷却时间，默认 0 兼容旧行为。冷却结束后仍需五个健康窗口。onChange 第三个参数为 pressure、slow 或 recovered。resetWindow 清除连续计数，保留内存冷却。前后台切换显式重置，正常长帧计入统计。 |
+| [ui](modules/ui/index.ts) | createUI 接收 timeoutMs、onFailure。加载默认 15 秒超时，单项可覆盖，0 关闭。超时拒绝 open 的 Promise 并推进队列。tags 用于跨组互斥。state 返回 queued、loading、visible、closing 或 undefined。closeAsync(key, leave) 保留互斥直到退出 Promise 结束，直接 close 或 closeGroup 强制回收。 |
+| [experiments](modules/experiments/index.ts) | retryDelaysMs 最多五次，仅重试超时和请求错误。onDecision 提供来源、版本、尝试次数、缓存异常和 accepted、timeout、fetch、invalid、expired、rollback 或 conflict。createExperiment 用 stage 暂存新版本，beginRound 生效，真正使用时调用 expose，每实例每版本一次。disable 立即切回对照，恢复需更高版本。 |
 
 ### 可选的性能和运营能力
 
