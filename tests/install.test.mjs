@@ -67,6 +67,7 @@ test('A/B/E | independent npm Git installs, target switches, update, npm ci roll
     'leaderboard',
     'autosave',
     'optimization',
+    'runtime',
   ]
   for (const file of examples)
     write(

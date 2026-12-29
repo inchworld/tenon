@@ -24,6 +24,7 @@ export function warmup(
   options: {
     concurrency?: number
     perFrame?: number
+    deadlineMs?: number
     timeoutMs?: number
     clock?: Clock
     nextFrame?: (resume: () => void) => () => void
@@ -39,6 +40,12 @@ export function warmup(
   } = options
   if (![concurrency, perFrame, timeoutMs].every((v) => Number.isSafeInteger(v) && v > 0))
     throw RangeError('Invalid warmup limits')
+  if (
+    options.deadlineMs !== undefined &&
+    (!Number.isSafeInteger(options.deadlineMs) || options.deadlineMs <= 0)
+  )
+    throw Error('Invalid warmup deadline')
+  let stopBatch: (() => void) | undefined
   const keys = new Set<string>()
   const jobs = tasks.map(({ key, group, priority = 0, run }) => {
     if (!key.trim() || keys.has(key) || !Number.isFinite(priority)) throw Error('Invalid warmup task: ' + key)
@@ -89,6 +96,7 @@ export function warmup(
     }
     if (finished === jobs.length) {
       try {
+        stopBatch?.()
         frame?.()
       } catch {
         /* Already settled. */
@@ -140,6 +148,10 @@ export function warmup(
       }
     }
   }
+  if (jobs.length && options.deadlineMs)
+    stopBatch = clock.after(options.deadlineMs, () => {
+      for (const job of jobs) finish(job, 'timeout')
+    })
   if (jobs.length) schedule()
   else resolve([])
   return {

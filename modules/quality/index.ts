@@ -1,5 +1,6 @@
 import { watch } from './driver'
 export type QualityTier = 'low' | 'medium' | 'high'
+export type QualityReason = 'pressure' | 'slow' | 'recovered'
 export interface QualityBudget {
   concurrency: number
   effects: number
@@ -19,7 +20,9 @@ export function createQuality(
     startupMs?: number
     memoryMB?: number
     budgets?: Partial<Record<QualityTier, Partial<QualityBudget>>>
-    onChange?: (tier: QualityTier, budget: Readonly<QualityBudget>) => void
+    pressureCooldownMs?: number
+    now?: () => number
+    onChange?: (tier: QualityTier, budget: Readonly<QualityBudget>, reason: QualityReason) => void
   } = {},
 ) {
   const budgets = tiers.map((tier) => {
@@ -48,14 +51,19 @@ export function createQuality(
     fast = 0,
     disposed = false
   if (level < 0) throw Error('Invalid quality tier')
-  function set(next: number) {
+  const { pressureCooldownMs = 0, now = Date.now } = options
+  if (!Number.isFinite(pressureCooldownMs) || pressureCooldownMs < 0) throw Error('Invalid cooldown')
+  let resumeAt = -Infinity
+  function set(next: number, reason: QualityReason) {
     slow = fast = 0
     if (disposed || level === next) return
     level = next
-    options.onChange?.(tiers[level], budgets[level])
+    options.onChange?.(tiers[level], budgets[level], reason)
   }
   function pressure() {
-    set(0)
+    if (disposed) return
+    resumeAt = now() + pressureCooldownMs
+    set(0, 'pressure')
   }
   const off = watch(pressure)
   return {
@@ -66,6 +74,9 @@ export function createQuality(
       return budgets[level]
     },
     pressure,
+    resetWindow() {
+      slow = fast = 0
+    },
     sample(stats: { count: number; p95: number; fps: number }, target: 30 | 60 = 60) {
       if (
         disposed ||
@@ -78,9 +89,9 @@ export function createQuality(
       const ratio = stats.fps / target,
         cost = (stats.p95 * target) / 1000
       slow = ratio < 0.8 || cost > 1.75 ? slow + 1 : 0
-      fast = ratio >= 0.95 && cost <= 1.25 ? fast + 1 : 0
-      if (slow >= 2) set(Math.max(0, level - 1))
-      else if (fast >= 5) set(Math.min(2, level + 1))
+      fast = now() >= resumeAt && ratio >= 0.95 && cost <= 1.25 ? fast + 1 : 0
+      if (slow >= 2) set(Math.max(0, level - 1), 'slow')
+      else if (fast >= 5) set(Math.min(2, level + 1), 'recovered')
     },
     dispose() {
       if (!disposed) {
