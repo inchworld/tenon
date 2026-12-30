@@ -1,3 +1,11 @@
+/**
+ * @summary 激励视频（disabled/mock/real）三模式、单飞、超时与诊断。
+ * @keywords 广告 激励视频 复活 看广告 双倍奖励 rewarded video revive
+ * @support web preview 仅允许的预览环境可模拟，正式版无真实广告
+ * @limit mock 仅在允许预览环境生效；只有 isEnded === true 才 completed；同一时刻一个请求；切局后资格由游戏核对。
+ * @example examples/reward.ts
+ * @verify mock 环境限制、连点 busy、取消/无填充/超时、切局不发奖、诊断。
+ */
 import { driver } from './driver'
 import { claimFullscreen } from '../fullscreen/index'
 import { createScope, type Clock } from '../core/index'

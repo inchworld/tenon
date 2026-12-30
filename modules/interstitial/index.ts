@@ -1,3 +1,11 @@
+/**
+ * @summary 插屏广告与激励视频互斥。
+ * @keywords 广告 插屏
+ * @support web unsupported 无插屏广告
+ * @limit 与激励视频共享全屏锁；空 ID unavailable；早于展示的关闭忽略。
+ * @example examples/release.ts
+ * @verify busy、超时、关闭/失败、销毁清理。
+ */
 import { create } from './driver'
 import { createScope } from '../core/index'
 import { claimFullscreen } from '../fullscreen/index'

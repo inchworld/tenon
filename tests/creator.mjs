@@ -98,26 +98,21 @@ function build(dir, target, mobile = false) {
       'build',
       target,
       'config/' + target + '.json',
-      ...(mobile ? ['--preview'] : []),
+      ...(mobile ? ['--preview', '--json'] : []),
     ],
-    { cwd: dir, stdio: 'inherit' },
+    { cwd: dir, stdio: mobile ? ['ignore', 'pipe', 'inherit'] : 'inherit', encoding: 'utf8' },
   )
   assert.equal(result.status, 0)
-  console.log(
-    npm(
-      dir,
-      'run',
-      'tenon',
-      '--',
-      'check',
-      target,
-      '--out',
-      'build/' + target,
-      ...(mobile ? ['--preview'] : []),
-    ),
-  )
+  if (mobile) assert.equal(JSON.parse(result.stdout).out, 'build/web')
+  function verify(verb, ...args) {
+    const flags = mobile ? ['--preview', '--json'] : []
+    const output = npm(dir, '--silent', 'run', 'tenon', '--', verb, target, ...args, ...flags)
+    if (mobile) assert.equal(JSON.parse(output).ok, true)
+    console.log(output)
+  }
+  verify('check', '--out', 'build/' + target)
   if (mobile) assert.throws(() => npm(dir, 'run', 'tenon', '--', 'pack', target), /mode.ts|preview/)
-  console.log(npm(dir, 'run', 'tenon', '--', 'pack', target, ...(mobile ? ['--preview'] : [])))
+  verify('pack')
   const file = fs.readdirSync(dir + '/releases').find((name) => name.startsWith(target + '-'))
   assert(file)
   assert.equal(file.includes('-preview-'), mobile)

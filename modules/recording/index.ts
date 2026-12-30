@@ -1,3 +1,13 @@
+/**
+ * @summary 抖音录屏分享与微信回放按钮。
+ * @keywords 录屏 回放 视频 分享
+ * @support web unsupported 无宿主录屏
+ * @support wechat native 回放按钮
+ * @support douyin native 录屏分享
+ * @limit 5–300 秒，同一时刻一个录制；未确认结束前同管理器 busy；播放按钮必须由宿主创建。
+ * @example examples/release.ts
+ * @verify 停止超时、分享结果、按钮隐藏、监听复用。
+ */
 import { recorder } from './driver'
 import { createScope } from '../core/index'
 export interface Replay {

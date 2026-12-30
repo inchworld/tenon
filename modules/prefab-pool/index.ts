@@ -1,3 +1,10 @@
+/**
+ * @summary Prefab 实例池，共享一个资源租用。
+ * @keywords 预制体 对象池 复用 prefab
+ * @limit 归还先移出父节点再 reset；先销毁池再释放资源所有者；Node 失效自动销毁。
+ * @example examples/optimization.ts
+ * @verify 复用、reset、dispose 顺序。
+ */
 import { instantiate, type Node, type Prefab } from 'cc'
 import { createPool } from '../pool/index'
 /** Acquire one owned prefab lease for all instances. Dispose the pool before the asset owner. */

@@ -1,3 +1,10 @@
+/**
+ * @summary 双通道音乐/音效、静音、音量、广告占用与 duck。
+ * @keywords 音量 静音 音乐 音效 声音 mute music sound
+ * @limit music 与 effects 须为不同 AudioSource 且不使用 playOnAwake；oneShot 不可中断。
+ * @example examples/settings.ts
+ * @verify 切场景/前后台保持静音，取消静音恢复两路音量，广告占用恢复。
+ */
 import type { AudioClip, AudioSource } from 'cc'
 import { createScope } from '../core/index'
 import { onForeground } from '../lifecycle/index'

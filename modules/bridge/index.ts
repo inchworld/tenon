@@ -1,3 +1,10 @@
+/**
+ * @summary 回调 API 转 Promise 与状态观察者。
+ * @keywords 回调 超时 promise
+ * @limit invoke 超时不自动重试写操作；observers 嵌套发布只交付最新状态。
+ * @example examples/release.ts
+ * @verify 超时清理、失败隔离、嵌套发布。
+ */
 /** Callback API boundary. Never retry a write automatically after a timeout. */
 export interface Callbacks<T> {
   success(data: T): void

@@ -13,6 +13,7 @@ const solutions = /examples\/(reward|migrate|leaderboard)\.ts/
 test('blind setup | solutions absent from the source history and local links', () => {
   assert.doesNotMatch(git(repo, 'log', '--all', '--name-only', '--format='), solutions)
   assert.doesNotMatch(read(repo + '/README.md'), solutions)
+  assert.doesNotMatch(read(repo + '/docs/catalog.md'), solutions)
   assert.doesNotMatch(read(repo + '/tests/README.md'), /task-check|盲测|\.patch/)
 })
 
@@ -21,6 +22,9 @@ for (const [id, name] of Object.entries(functions)) {
   test('blind replay | ' + id, () => {
     const dir = startTask(root, id, url + first)
     const installed = dir + '/node_modules/@inchworld/tenon'
+    const catalog = JSON.parse(npm(dir, '--silent', 'run', 'tenon', '--', 'list', '--json'))
+    assert(catalog.modules.some((item) => item.id === 'ads'))
+    assert(catalog.modules.some((item) => item.id === 'rank'))
     for (const file of ['reward', 'migrate', 'leaderboard'])
       assert(!fs.existsSync(installed + '/examples/' + file + '.ts'))
     git(dir, 'apply', pkg + '/tests/blind/' + id + '.patch')

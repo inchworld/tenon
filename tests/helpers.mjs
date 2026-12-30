@@ -34,6 +34,8 @@ export function snapshots(root, { blind = false } = {}) {
     'modules',
     'modules.meta',
     'tools',
+    'testing',
+    'docs',
     'examples',
     'tests/README.md',
     'CHANGELOG.md',
@@ -51,6 +53,17 @@ export function snapshots(root, { blind = false } = {}) {
     })
   if (blind) {
     // Omit the solutions before the first commit so they never enter the local Git history.
+    // Keep discovery usable in this reduced package by pointing at included examples.
+    for (const file of ['modules/ads/index.ts', 'modules/rank/index.ts', 'docs/catalog.md']) {
+      const path = repo + '/' + file
+      write(
+        path,
+        fs
+          .readFileSync(path, 'utf8')
+          .replaceAll('reward.ts', 'start.ts')
+          .replaceAll('leaderboard.ts', 'release.ts'),
+      )
+    }
     const readme = fs.readFileSync(repo + '/README.md', 'utf8')
     write(
       repo + '/README.md',

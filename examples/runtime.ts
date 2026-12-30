@@ -10,7 +10,7 @@ import { createUI } from '../modules/ui/index'
 import { AudioClip } from 'cc'
 
 export function session() {
-  const log = createDiagnostics({ capacity: 24, context: () => ({ version: '1.5.0' }) })
+  const log = createDiagnostics({ capacity: 24, context: () => ({ version: '1.6.0' }) })
   const startup = createStartup()
   const jobs = createScheduler({ onError: () => log.record('idle', 'failed') })
   const quality = createQuality({

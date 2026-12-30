@@ -1,3 +1,11 @@
+/**
+ * @summary 帧率降档、交互恢复与宿主帧率设置。
+ * @keywords 性能 帧率 降档 省电 FPS
+ * @support web conditional 只设引擎帧率
+ * @limit FrameRate 仅在持续过载后降到 30 帧；交互期间恢复 60；applyFrameRate 跳同档，force 重新通知。
+ * @example examples/release.ts
+ * @verify 降档、交互恢复、资源回收。
+ */
 import { game } from 'cc'
 import { prefer } from './driver'
 let preferred: number | undefined

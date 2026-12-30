@@ -1,3 +1,11 @@
+/**
+ * @summary 事件上报与公共字段映射。
+ * @keywords 埋点 统计 上报
+ * @support web unsupported 默认驱动不派发事件，可注入 send
+ * @limit 需先获得授权；只接受预注册事件名；失败不中断游戏。
+ * @example examples/release.ts
+ * @verify 开关、事件映射、字段校验、异常隔离。
+ */
 import { send } from './driver'
 function valid(name: string, fields: Fields) {
   return (

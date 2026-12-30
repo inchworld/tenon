@@ -251,7 +251,7 @@ export function record(out, plan, config) {
   }
   write(report(plan.target), JSON.stringify(result, null, 2))
 }
-export function checkOutput(out, plan) {
+export function checkOutput(out, plan, quiet = false) {
   const file = report(plan.target)
   expect(stat(file), out + ': unverified build. Run tools/build.mjs in an isolated checkout')
   const built = json(file)
@@ -266,11 +266,12 @@ export function checkOutput(out, plan) {
   const files = inventory(out)
   compare(built.files, files, out)
   trace(out, plan, files, built.bridge, json(built.config).platform)
-  console.log(
-    'Verified',
-    Object.keys(files).length,
-    'entries. Engine host strings:',
-    built.engineStrings.join(', ') || 'none',
-  )
+  if (!quiet)
+    console.log(
+      'Verified',
+      Object.keys(files).length,
+      'entries. Engine host strings:',
+      built.engineStrings.join(', ') || 'none',
+    )
   return built
 }

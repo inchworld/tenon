@@ -1,3 +1,10 @@
+/**
+ * @summary 固定内存帧统计（慢帧、P95、P99、绘制、纹理峰值）与帧预算。
+ * @keywords 帧率 性能 统计 FPS
+ * @limit 仅保留 0..500ms 分桶；超过 34ms 记慢帧；超过 50/100/200ms 计入预算。
+ * @example examples/optimization.ts
+ * @verify 慢帧定义、分位数、reset。
+ */
 /** Milliseconds per frame. Percentile bins saturate at 500 ms. */
 export function frameStats(targetFps = 60) {
   if (!Number.isFinite(targetFps) || targetFps <= 0) throw RangeError('Invalid target FPS')

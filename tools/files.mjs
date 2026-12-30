@@ -10,13 +10,35 @@ export function read(p, digests) {
   if (digests) digests.set(p, hash(bytes))
   return bytes.toString('utf8').replace(/^\uFEFF/, '')
 }
-export const json = (p, digests) => JSON.parse(read(p, digests))
-export const slash = (p) => p.replaceAll('\\', '/')
-export function expect(ok, message) {
-  if (!ok) throw Error(message)
+export function json(p, digests, code, fix) {
+  try {
+    return JSON.parse(read(p, digests))
+  } catch (error) {
+    if (!code) throw error
+    fail(p + ': ' + error.message, code, fix)
+  }
 }
+export const slash = (p) => p.replaceAll('\\', '/')
+export function expect(ok, message, code, fix) {
+  if (!ok) fail(message, code, fix)
+}
+export function fail(message, code, fix) {
+  const error = Error(message)
+  if (code) error.code = code
+  if (fix) error.fix = typeof fix === 'function' ? fix() : fix
+  throw error
+}
+export const caseFix = 'Use lowercase Tenon paths and rename files that differ only by case.'
+export const targetFix = 'Choose one of web, wechat or douyin and retry with the same target.'
+const lockFix =
+  'Review package.json/package-lock.json for a pinned @inchworld/tenon tag or commit, then run npm ci and re-run sync.'
 function checkType(p, item) {
-  expect(item.isFile() || item.isDirectory(), p + ': symbolic link or special file, remove link first')
+  expect(
+    item.isFile() || item.isDirectory(),
+    p + ': symbolic link or special file, remove link first',
+    'E_SYMLINK',
+    'Remove the symbolic link and run the command again.',
+  )
 }
 export function stat(p) {
   const item = fs.lstatSync(p, { throwIfNoEntry: false })
@@ -28,7 +50,7 @@ function entries(p) {
   const seen = new Set()
   for (const { name } of items) {
     const lower = name.toLowerCase()
-    expect(!seen.has(lower), p + '/' + name + ': case conflict')
+    expect(!seen.has(lower), p + '/' + name + ': case conflict', 'E_CASE_CONFLICT', caseFix)
     seen.add(lower)
   }
   // Keep the original code-unit order, independent of the machine's locale.
@@ -67,6 +89,8 @@ export function compare(want, got, label) {
         ', actual ' +
         got[key] +
         '. Back up edits, restore inputs and sync or rebuild.',
+      'E_OUTPUT_CHANGED',
+      'Back up manual edits, restore the inputs and run sync or rebuild.',
     )
 }
 export function write(file, data) {
@@ -75,13 +99,14 @@ export function write(file, data) {
 }
 export function source() {
   const id = '@inchworld/tenon'
-  const spec = json('package.json').dependencies?.[id]
-  const lock = json('package-lock.json').packages
+  const locked = (file) => json(file, undefined, 'E_LOCK', lockFix)
+  const spec = locked('package.json')?.dependencies?.[id]
+  const lock = locked('package-lock.json')?.packages
   const key = 'node_modules/' + id
   const url = lock?.[key]?.resolved
   const [origin, rev] = String(spec).split('#')
   const [actual, commit] = String(url).split('#')
-  const installed = json('node_modules/.package-lock.json').packages?.[key]?.resolved
+  const installed = locked('node_modules/.package-lock.json')?.packages?.[key]?.resolved
   // npm saves GitHub shorthand in package.json and an SSH URL in the lock,
   // even when the original install command used a git+https URL.
   const official = new Set([
@@ -107,6 +132,8 @@ export function source() {
       ', installed ' +
       installed +
       '. Review lock and run npm ci',
+    'E_LOCK',
+    lockFix,
   )
   return commit
 }

@@ -1,3 +1,11 @@
+/**
+ * @summary 自动存档、防抖写本地、后台同步、冲突与恢复。
+ * @keywords 存档 保存 后台保存 自动存档 自动保存 进度 持久化 断点续玩 金币 autosave progress
+ * @support web conditional 仅本地存档，不启用云同步
+ * @limit 每个玩家和槽一个实例；默认合并 250ms；切后台先写本地；首次已读云档本地失败时 load 拒绝并保留实例；重要结算调用 flush。
+ * @example examples/autosave.ts
+ * @verify 合并写入、后台刷新、坏档、迁移、冲突、离线重启、迟到回执。
+ */
 import { createStorage, type Store } from '../storage/index'
 import { createCloudSave, SaveConflict, type DatabaseConfig, type CloudConfig } from '../cloud/index'
 import { createScope, type Clock, type Release } from '../core/index'

@@ -1,3 +1,10 @@
+/**
+ * @summary 固定行高虚拟列表的可视区绑定与复用。
+ * @keywords 列表 滚动列表 虚拟列表 长列表
+ * @limit 需要游戏自己创建/销毁节点；数据换序必须 refresh；异步写回前调用 binding.valid()。
+ * @example examples/runtime.ts
+ * @verify 视口滚动、缓冲行、强制刷新、复用与失效。
+ */
 export interface ListBinding<T> {
   readonly item: T
   readonly index: number

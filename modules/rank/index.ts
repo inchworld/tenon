@@ -1,3 +1,13 @@
+/**
+ * @summary 好友榜/总榜最佳分串行上报与展示。
+ * @keywords 排行榜 好友榜 榜单 排名 分数 leaderboard
+ * @support web unsupported 无宿主排行榜
+ * @support wechat native 好友榜依赖开放数据域
+ * @support douyin native 使用宿主榜单
+ * @limit 每个用户和 key 各一个实例；score 非负整数且 ≤ maxRankScore；微信仅好友榜，抖音可切总榜；hide 返回宿主是否接管关闭。
+ * @example examples/leaderboard.ts
+ * @verify 串行上报、断网重试、并发去重、切榜、赛季隔离。
+ */
 import { submit, show, control } from './driver'
 export const maxRankScore = 2147483646
 export interface RankOptions {

@@ -1,3 +1,11 @@
+/**
+ * @summary 宿主更新管理器状态与重启确认。
+ * @keywords 更新 重启
+ * @support web unsupported 无宿主更新管理器
+ * @limit 仅在 ready 状态允许 applyUpdate；宿主无 off 方法，管理器为单例。
+ * @example examples/release.ts
+ * @verify checking/current/downloading/ready/failed、重复订阅、apply 前置。
+ */
 import { manager } from './driver'
 import { observers, optional } from '../bridge/index'
 export interface UpdateManager {

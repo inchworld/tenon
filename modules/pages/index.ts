@@ -1,3 +1,10 @@
+/**
+ * @summary 页面 Prefab 挂载与 LRU 缓存。
+ * @keywords 页面 缓存 预制体
+ * @limit capacity 包含当前缓存页；默认不限制；0 禁用缓存；挂载被新切换取代时抛 Page mount superseded。
+ * @example examples/optimization.ts
+ * @verify 缓存上限、复用、evict、切换重入。
+ */
 import { instantiate, type Node, type Prefab, type Component } from 'cc'
 export function requireNode(root: Node, path: string): Node
 export function requireNode<T extends Component>(root: Node, path: string, type: new () => T): T
@@ -79,7 +86,7 @@ export function createPages(parent: Node, capacity = Infinity) {
     get cached() {
       return cache.size
     },
-    mount(prefab: Prefab, bind: (node: Node, reused: boolean) => void | (() => void), keep = false) {
+    mount(prefab: Prefab, bind: (node: Node, reused: boolean) => void | (() => void), keep = false): Node {
       if (disposed) throw Error('Pages disposed')
       const ticket = clear(prefab)
       if (ticket !== revision) throw Error(disposed ? 'Pages disposed' : 'Page mount superseded')

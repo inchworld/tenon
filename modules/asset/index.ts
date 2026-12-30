@@ -1,3 +1,10 @@
+/**
+ * @summary Bundle 请求合并、资源租用与限并发预热。
+ * @keywords 加载 资源 租用 bundle
+ * @limit 默认单次超时 10 秒、最多额外重试 5 次；超时后旧请求不再共享；绑定前核对租用有效性。
+ * @example examples/start.ts
+ * @verify 超时、重试、共享释放、预加载并发/截止。
+ */
 import { realClock, type Clock } from '../core/index'
 import { assetManager, resources, Asset, AssetManager } from 'cc'
 export interface Lease<T> {

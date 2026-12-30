@@ -2,6 +2,18 @@
 
 本页随 npm 包提供。下列测试脚本、回放补丁和 Creator 工程模板只在源码仓库中提供。复验框架时检出游戏 package-lock.json 中锁定的完整提交，在仓库根目录运行命令。接入游戏时按 [README](../README.md) 执行同步、检查、游戏类型检查和行为验证。
 
+## 1.6.0 回归
+
+`npm run test:tools`（也由 `npm test` 纳入）运行 `tests/tools.test.mjs` 和 `tests/ai-loop.test.mjs`：
+
+- `tools.test.mjs` 检查 40 个模块的四项必填契约和生成的目录。逐个追加 `explain` 建议，检查别名、冲突、值与类型导出，并在三端验证最终入口。
+- 同一组测试还覆盖三端伪宿主、预览切换、安装后的子路径、缺文件后重试、过期清单和类型错误。失败时核对 stdout 为空、stderr 含一份 JSON，并保留 `doctor` 的多项诊断和 `typecheck` 的编译输出。绕过入口和漏导出时，`doctor` 与 `check` 应给出相同的错误码。
+- `ai-loop.test.mjs` 先只同步 storage 和 platform，验证没有 core 时仍读取游戏代码。然后给已导出部分类型的入口补上广告模块，执行 sync、check、doctor、typecheck 和 Node 行为测试，切换微信和预览环境后再切回 Web。
+- 独立奖励任务从空入口检索激励视频和自动存档，使用返回的 `usage` 与 `examplePaste`。按 doctor 的提示补全引擎类型，记录命令数、检索与说明输出的字节数、环境修复次数。微信和抖音伪宿主直接加载游戏脚本，检查取消、连点、切局、单次发奖和重开恢复。另一份临时工程编译所有模块的最小示例。这些是可重复的自动化验收，不代表不同模型的独立成功率。
+- `tools.test.mjs` 还检查中文短句、平台降级、类型导出与别名、继承配置缺失、脚本未覆盖、间接 cc 依赖、加载器目标冲突和累计时钟。时间推进测试也覆盖回调内部再次排程与同一时刻的执行顺序。
+
+测试夹具用本机 npm 安装本地 Git 快照，`npm run test:tools` 会提供所需的 `npm_execpath`。完整测试另用 `tests/cli.test.mjs` 检查场景引用、模块循环、类型诊断、大小写和 UUID 错误的 Code 与 Fix。按下文运行 `npm run creator` 和 `npm run test:browser`，其中移动 Web 预览会解析 build、check --out 和 pack 的 JSON。微信、抖音真机验收另按 K 的步骤操作。
+
 ## 1.5.0 回归
 
 执行 `node --test tests/runtime15.test.mjs`，覆盖资源与 bundle 悬挂、预热整体超时、内存告警冷却、调度时间预算、异步列表失效、诊断与启动、弹窗退出与迟到回调、配置回退与实验冻结。使用原有 Creator 和共享浏览器流程验证打包后的接口。

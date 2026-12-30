@@ -2,6 +2,8 @@
 
 Cocos Creator 3.8 的轻量 TypeScript 基础层。Creator 3.8.8、Node 24、npm、Git。MIT。
 
+**1.6.0** 支持按任务搜索模块、查看平台限制与[最小示例](examples/quickstart.ts)，并在本地检查游戏入口、同步状态、脚本覆盖范围和类型。用 `@inchworld/tenon/testing` 加载已同步的游戏脚本，在 Node 中控制三端伪宿主。参阅[模块目录](docs/catalog.md)和[更新记录](CHANGELOG.md)。
+
 **1.5.0** 合并资源加载、性能分级、弹窗超时与实验回退修复，新增按帧调度、虚拟列表、诊断和启动计时。参阅[运行时示例](examples/runtime.ts)和[迁移说明](CHANGELOG.md)。
 
 **1.4.0** 新增可选的性能分级、分帧预热、Prefab 池、阶段计时、弹窗分组、广告诊断和实验配置。参阅[接入示例](examples/optimization.ts)和[升级说明](CHANGELOG.md)。微信、抖音的真实广告、录屏、分享、好友榜和云服务仍需在授权设备上完成[真机验收](tests/README.md#k-的真机步骤)。
@@ -11,7 +13,7 @@ Cocos Creator 3.8 的轻量 TypeScript 基础层。Creator 3.8.8、Node 24、npm
 在游戏目录安装固定标签，也可将标签替换为已审核的完整提交。
 
 ```sh
-npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.5.0
+npm install @inchworld/tenon@git+https://github.com/inchworld/tenon.git#v1.6.0
 ```
 
 合并 `"tenon": "tenon"` 到 package.json 的 scripts，保留 Creator 设置。提交声明和 package-lock.json。游戏 .gitignore 追加 `/node_modules/`、`/assets/tenon/`、`/assets/tenon.meta`、`/.tenon/`，每行一项。
@@ -33,17 +35,91 @@ export type { RewardedResult } from './tenon/ads/index'
 ```markdown
 ## Tenon
 - 先看 assets/tenon-api.ts。缺少入口时，在确保没有路径冲突后创建。
-- 查 node_modules/@inchworld/tenon/README.md 的「按任务选模块」，只读相关模块的 index.ts 和示例。以本工程安装的提交为准。
-- 自主选用已有能力。在 assets/tenon-api.ts 增删具名导出，游戏只从该文件导入 Tenon。
-- 已有锁文件但缺依赖时执行 npm ci。改入口或切平台后，先运行 npm run tenon -- sync web，再运行 npm run tenon -- check web。按实际目标替换 web，预览时两条命令都追加 --preview。
-- 修改游戏后执行项目类型检查（如 npm run typecheck 或本地 tsc --noEmit）和相关行为测试。check 只核对同步、边界和入口具名导入，无法验证完整类型或运行效果。
+- 先用 `npm --silent run tenon -- search 存档 --target web --json` 按任务查找能力，替换关键词和实际目标。需要总览时用 list。检查 support 和 notes，preview 仅供预览，conditional 有限制，unsupported 不支持。运行时仍需探测宿主能力。
+- 用 `npm --silent run tenon -- explain save --json` 获取最小示例 usage 和所需的增量导出 examplePaste。检查 corrections 与 conflicts，按需补充导出。需要完整类型时追加 --full。以本工程安装的提交为准。
+- 自主选用已有能力。在 assets/tenon-api.ts 增删具名导出，游戏只从该文件导入 Tenon。`@inchworld/tenon/testing` 只用于 assets 之外的 Node 行为测试，不要写进游戏资源。
+- 已有锁文件但缺依赖时执行 npm ci。改入口或切平台后，先运行 npm run tenon -- sync web。把 web 换成实际目标，预览时给 sync、check 和 doctor 都追加 --preview。
+- 每次修改游戏后依次执行 npm run tenon -- check web、npm run tenon -- doctor web、npm run tenon -- typecheck 和相关行为测试。失败时按输出的 Code 和 Fix 处理。check 核对生成文件、UUID 和场景引用，doctor 只读检查环境、入口、游戏导入和同步清单。
+- Node 行为测试放在游戏 tests/ 目录。从 `@inchworld/tenon/testing` 导入 createHost、loadTenon 和 flush。先同步测试平台，传 createHost(target) 的 env 给 loadTenon({ target, env })。用 use('./assets/Game.ts') 执行实际游戏脚本，断言玩家可见结果。用 control.completeVideo(true|false) 控制广告，control.hide()/show() 触发前后台。伪宿主不替代真机和浏览器验证。
 - 不直接修改 node_modules、生成目录或其元数据。游戏不调用 wx、tt。不擅自升级框架。
 - 游戏规则留在游戏侧。先找现成能力，缺少专属玩法时直接在游戏实现。报告实测结果和未验证项。
 ```
 
+## 发现与自检（1.6.0）
+
+以下命令在游戏目录通过 `npm run tenon -- <verb>` 调用，均支持 `--json`。脚本解析 JSON 时用 `npm --silent run tenon -- doctor web --json` 这样的形式，避免 npm 自身的提示混入输出。成功时从 stdout 读取结果，失败时退出码为 1，从 stderr 读取含 `{ ok: false, code, message, fix }` 的对象。doctor 还会返回完整的 `checks`，顶层错误对应首个失败项。typecheck 的编译诊断在 `output` 中。文本错误包含 `Tenon:`、`Code:`、`Fix:` 三段。
+
+| 命令 | 用途 |
+| --- | --- |
+| `tenon list [--target web\|wechat\|douyin] [--full]` | 默认只列出 id、摘要和 support。限定平台会排除 unsupported 和 missing，保留带标记的预览、条件支持。 |
+| `tenon search <关键词> [--target web\|wechat\|douyin] [--full]` | 按模块名、导出名、关键词和契约匹配。多个词用引号包住，如 `search "广告 复活"`。 |
+| `tenon explain <模块> [--full]` | 查看限制、依赖、最小示例、签名和已有别名。加 --full 查看完整 TypeScript 声明及辅助类型。 |
+| `tenon doctor <目标> [--preview]` | 只读检查入口、锁、平台降级、配置继承、引擎类型、脚本覆盖、静态图、游戏导入和同步清单。生成目录内容、UUID 和场景引用仍由 check 核对。 |
+| `tenon typecheck` | 按游戏的 tsconfig 构建 TypeScript 程序并检查诊断，优先用游戏本地版本，不打开编辑器或写入产物。JSON 的 diagnostics 提供错误位置和 TS 编号。 |
+
+以给游戏增加本地自动存档为例，在游戏根目录运行以下两条命令。
+
+```sh
+npm --silent run tenon -- search 自动存档 --target web --json
+npm --silent run tenon -- explain save --json
+```
+
+按目标搜索没有可用结果时，先看 `unavailable` 中的模块和原因。按 `examplePaste` 向 `assets/tenon-api.ts` 追加示例必需的导出，把 `usage` 放在 assets 根目录下的游戏脚本中，按需调整游戏 ID、默认值和相对路径。`paste` 包含模块全部可追加的导出，与 `examplePaste` 二选一。已有别名会反映在示例中。先处理 `corrections` 中需要替换的类型导出，遇到 `conflicts` 请另取别名并重新查询。
+
+`support` 中 portable 表示通用实现，native 依赖平台 API，conditional 有额外条件或降级，preview 仅限允许模拟的预览环境，unsupported 不支持，missing 缺少驱动。用 explain 查看 `notes`。例如 Web 可同步 login 以便共用代码，但实际调用会返回 unsupported。运行时仍应检查 `platform.supports('login')` 等能力。
+
+`requiresCreatorTypes` 表示模块本身或依赖用到了 cc。继承 Creator 配置的工程首次检出后，用 Creator 3.8.8 生成 `temp/tsconfig.cocos.json`。独立 Node 类型检查工程可以安装 `npm install -D @cocos/creator-types@3.8.8`，将 `"@cocos/creator-types/engine"` 加入 `compilerOptions.types`。入口及 assets 下的游戏 TypeScript 脚本都必须被当前配置直接或间接包含，生成的 tenon 目录和声明文件不单独计入覆盖要求。
+
+Creator 3.8.8 默认工程继承 ES2015。若 Tenon 的 `Promise.finally` 等报 TS2550，在游戏根目录 `tsconfig.json` 的 `compilerOptions` 中合并 `"lib": ["ES2020", "DOM", "DOM.Iterable"]`，保留项目已有的其他库。类型库不会给旧宿主补运行时能力。若 `cc.d.ts` 或 `jsb.d.ts` 自身报错，先核对引擎版本。信任声明时可加 `"skipLibCheck": true`，这会跳过所有声明文件的内部检查，游戏脚本仍按声明检查。保留 `extends`，不要修改 temp 下的生成配置。
+
+模块契约写在 `modules/<id>/index.ts` 顶部注释（`@summary`、`@limit`、`@example`、`@verify`），是目录的唯一来源。`node tools/catalog.mjs --check` 校验契约完整性，`node tools/catalog.mjs --markdown > docs/catalog.md` 生成[模块目录](docs/catalog.md)。
+
+常见错误码：
+
+| Code | 含义与处理 |
+| --- | --- |
+| `E_USAGE` / `E_TARGET` | 命令或目标写法错误，按 usage 修正。 |
+| `E_UNKNOWN_MODULE` | 入口或 explain 引用了不存在的模块；运行 `tenon list --json`。 |
+| `E_MISSING_ENTRY` / `E_MISSING_EXPORT` | 缺少 `assets/tenon-api.ts` 或其中缺具名导出；按 Fix 补上后 sync。 |
+| `E_IMPORT_BOUNDARY` / `E_HOST_ACCESS` | 游戏只从入口导入 Tenon。测试工具留在 assets 外，宿主调用留在对应适配器。 |
+| `E_PARSE` / `E_INVALID_ENTRY` / `E_GRAPH_TYPE` | 按位置修正语法，核对入口的具名导出、别名与 `export type`。 |
+| `E_TYPE_ONLY` | 函数或类作为运行时值调用时，需要值导出和值导入。接口只用于类型位置。 |
+| `E_TSCONFIG` / `E_TYPE_COVERAGE` / `E_MISSING_CREATOR_CONFIG` | 检查配置继承、遗漏的脚本、noCheck 和 Creator 生成的配置文件。 |
+| `E_MODULE_CYCLE` / `E_MISSING_SOURCE` / `E_MISSING_DRIVER` / `E_SOURCE_CONFLICT` | 检查依赖链与目标平台，恢复锁定版本的模块与适配器。 |
+| `E_ASSET_REFERENCE` / `E_CASE_CONFLICT` | 恢复场景或 Prefab 仍在引用的模块导出，或修正冲突的文件名大小写。 |
+| `E_LOCK` / `E_OUTPUT_CHANGED` / `E_MANIFEST` / `E_INTERRUPTED` | 锁文件不符、生成目录被改、清单异常或上次替换中断；先备份人工改动，再 sync。 |
+| `E_UUID` | UUID 非法、冲突或被改动；从 Git 恢复 `.meta`，不要重建 UUID。 |
+| `E_MISSING_TSCONFIG` / `E_MISSING_TYPESCRIPT` / `E_MISSING_CREATOR_TYPES` / `E_TYPECHECK` | typecheck 的环境或类型错误，按 Fix 安装依赖或修复报错。 |
+
+### Node 行为测试
+
+`@inchworld/tenon/testing` 是独立的 Node 子路径（不在游戏包内），只用于游戏 `tests/` 等 assets 之外的行为测试，不会被 Creator 编译。
+
+```js
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { loadTenon, createHost, flush } from '@inchworld/tenon/testing'
+
+test('reward completes only when the host ends the video', async () => {
+  const { env, control } = createHost('wechat')
+  const use = loadTenon({ target: 'wechat', env }) // 默认读取当前游戏的 assets/tenon
+  const { createAds } = use('ads')
+  const ads = createAds({ mode: 'real', units: { bonus: 'unit' } })
+  const pending = ads.showRewarded('bonus')
+  await flush()
+  control.completeVideo(true)
+  assert.equal((await pending).status, 'completed')
+})
+```
+
+- `loadTenon({ root, target, preview, env, source })` 默认从游戏 `.tenon/manifest.json` 读取目标和预览状态，检查入口及实际加载的同步文件。显式选项不符时报 `E_SYNC_MODE`，伪宿主不符时报 `E_HOST_TARGET`。切换平台或模式后先 sync，再创建新加载器。`use('ads')` 取已同步模块，`use('tenon-api')` 取游戏入口，`use('./assets/Game.ts')` 加载游戏脚本。只有 `source: 'package'` 才直接加载包内模块与驱动。
+- `createClock()` 的 `now()` 从 0 开始。两次 `advance(50)` 累计推进 100 毫秒，按到期时间执行，时间相同时按注册顺序执行。新注册且在本次推进范围内到期的任务也会执行。`run()` 推进到调用时最后一个待执行任务的到期时间。
+- `createHost(target, options)` 返回 `{ env, control }`：`env` 注入 `wx`/`tt`/浏览器替身；`control.storage`、`control.report`、`control.videos`、`control.menu` 记录调用，`control.completeVideo(ended)`、`control.hide()/show()`、`control.resize()`、`control.memoryWarning()` 触发事件。
+- `fakeVideo()`、`memoryStore()`、`createClock()`、`deferred()`、`flush()` 可单独组合。伪宿主与 Node 加载只验证逻辑契约，不替代 Creator 构建、浏览器和真机验证。
+
 ## 按任务选模块
 
-先查游戏的 `assets/tenon-api.ts`，只补缺少的导出。示例在仓库内从 `../modules/…/index` 导入，复制到游戏时改为相对指向 `tenon-api`。表中列出常用组合，按实际需求取舍。
+先查游戏的 `assets/tenon-api.ts`，只补缺少的导出。示例在仓库内从 `../modules/…/index` 导入，复制到游戏时改为相对指向 `tenon-api`。表中列出常用组合，按实际需求取舍。[模块目录](docs/catalog.md)和 `tenon explain <id>` 给出完整模块列表、限制与导出。
 
 | 任务 | 入口与示例 | 游戏侧要验证的行为 |
 | --- | --- | --- |
@@ -184,8 +260,8 @@ if (snapshot.found) console.log(snapshot.value.get('coins'))
 - 场景或 Prefab 使用 `TenonView` 时，在入口保留 `export { TenonView } from './tenon/ui/index'`。全新检出缺少该组件也会报错。请根据诊断补回导出，保留原有 UUID。
 
 - `sync` 和 `check` 会检查通过相对路径从入口具名导入或再导出的名字，包括别名。报 `Missing export` 时，核对报错行的原名、入口导出的别名和 `export type`。游戏仍需用自己的 TypeScript 配置检查参数、类型和值的用法。
-- 项目已有类型检查脚本时优先用它。若已安装本地 TypeScript，可在游戏 scripts 中加 `"typecheck": "tsc --noEmit"` 并执行 `npm run typecheck`。若 tsconfig 继承 Creator 生成的配置，首次同步后打开对应版本编辑器生成依赖，再复查。
-- `'wx'` 和 `'tt'` 可用作渠道文本。宿主对象访问（包括全局对象的下标访问）仍限对应适配器。切换平台后按新目标重新同步。
+- 修改游戏后运行 `npm run tenon -- check <target>` 和 `npm run tenon -- doctor <target>`，再运行 `npm run tenon -- typecheck` 和相关行为测试。项目已有类型检查脚本时也可继续用它。若 tsconfig 继承 Creator 生成的配置，首次同步后打开对应版本编辑器生成依赖，再复查。
+- `'wx'` 和 `'tt'` 可用作渠道文本。宿主对象访问（包括全局对象的下标访问）仍限对应适配器。切换平台后按新目标重新同步。Node 行为测试放在 `tests/`，用 `@inchworld/tenon/testing` 加载已同步模块与伪宿主。
 
 ## 索引
 

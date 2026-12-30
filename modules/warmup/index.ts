@@ -1,3 +1,10 @@
+/**
+ * @summary 分帧预热任务、并发/单帧数/超时与取消。
+ * @keywords 预热 资源预热 预加载 分帧 preload
+ * @limit 默认并发 3、每绘制间隔最多启动 3 项、单项 10 秒；超时释放调度名额但引擎加载可能继续；绑定前检查 cancelled。
+ * @example examples/optimization.ts
+ * @verify 分组取消、超时、整体 deadline、跨帧。
+ */
 import { director, Director } from 'cc'
 import { realClock, type Clock } from '../core/index'
 

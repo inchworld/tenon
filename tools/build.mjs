@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { run } from './sync.mjs'
 import { expect, json, stat, inventory, compare, digest } from './files.mjs'
 import { record, platforms, installExtras } from './audit.mjs'
-export function build(target, config, preview = false) {
+export function build(target, config, preview = false, quiet = false) {
   const editor = process.env.CREATOR
   expect(editor && config, 'Set CREATOR and provide target and exported build config path')
   const opts = json(config)
@@ -34,7 +34,7 @@ export function build(target, config, preview = false) {
   const before = inventory('assets')
   const configHash = digest(config)
   const log = fs.openSync('.tenon/creator.log', 'w')
-  console.log('Building', target, process.cwd())
+  if (!quiet) console.log('Building', target, process.cwd())
   const status = spawnSync(
     editor,
     ['--project', process.cwd(), '--build', 'configPath=' + path.resolve(config)],

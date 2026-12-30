@@ -1,3 +1,10 @@
+/**
+ * @summary 版本化配置回退、有限重试与稳定实验分组。
+ * @keywords 实验 分组 配置 AB
+ * @limit 配置版本递增且同版本需序列化一致、有效期不缩短；默认超时 5 秒；重试最多 5 次；实验 stage 只在 beginRound 生效，disable 后需更高版本恢复。
+ * @example examples/optimization.ts
+ * @verify 缓存/default 回退、回滚拒绝、分组稳定、曝光去重、错误码。
+ */
 import { loadConfig, type ReadonlyConfig } from '../config/index'
 import { realClock, type Clock } from '../core/index'
 

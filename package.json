@@ -1,16 +1,24 @@
 {
   "name": "@inchworld/tenon",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Modular Cocos Creator 3.8 runtime and Git project sync",
   "license": "MIT",
   "repository": "github:inchworld/tenon",
   "bin": {
     "tenon": "./tools/tenon.mjs"
   },
+  "exports": {
+    "./testing": "./testing/index.mjs",
+    "./tools/pack.mjs": "./tools/pack.mjs",
+    "./package.json": "./package.json",
+    "./*": "./*"
+  },
   "files": [
     "modules",
     "adapters",
     "tools/*.mjs",
+    "testing",
+    "docs",
     "examples",
     "CHANGELOG.md",
     "tests/README.md",
@@ -30,6 +38,7 @@
     "bench:incremental": "node tests/bench-incremental.mjs",
     "test": "tsc --noEmit && tsc --noEmit --strict false && node --test tests/*.test.mjs && node tests/session.mjs --replay",
     "test:cli": "node --test tests/cli.test.mjs",
+    "test:tools": "node --test tests/tools.test.mjs tests/ai-loop.test.mjs",
     "test:runtime": "node --test \"tests/!(blind|cli|install|tasks).test.mjs\"",
     "test:browser": "node tests/browser-reuse.cjs && node tests/preview.cjs",
     "creator": "node tests/creator.mjs",

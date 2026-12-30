@@ -1,3 +1,10 @@
+/**
+ * @summary 弹窗队列、分组、互斥标签、超时与异步退出。
+ * @keywords 弹窗 遮罩 对话框
+ * @limit 默认加载超时 15 秒，0 关闭；同 key 共用请求；exclusive 冲突立即返回 false；closeAsync 保留互斥至退出结束。
+ * @example examples/start.ts
+ * @verify 100 次弹窗、排队、超时、迟到回调、退出清理。
+ */
 import { realClock, type Clock, type Release } from '../core/index'
 export interface Panel {
   /** Attach to the game's layer. Return cleanup for its mask and listeners. */

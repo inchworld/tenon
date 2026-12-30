@@ -1,3 +1,10 @@
+/**
+ * @summary 校验并深度冻结 JSON 配置。
+ * @keywords 配置 JSON
+ * @limit 只接受 JSON 往返后仍有效的数据；失败抛错不返回部分配置。
+ * @example examples/start.ts
+ * @verify 校验、冻结、失败。
+ */
 export type ReadonlyConfig<T> = { readonly [K in keyof T]: ReadonlyConfig<T[K]> }
 function freeze(value: unknown): void {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {

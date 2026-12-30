@@ -1,5 +1,18 @@
 # Tenon 更新记录
 
+## 1.6.0
+
+- 新增机器可读的能力目录。`node tools/catalog.mjs --check` 检查各模块顶部的 `@summary`、`@limit`、`@example`、`@verify` 均非空且示例存在，`--markdown` 生成[模块目录](docs/catalog.md)。
+- `tenon list` 提供精简目录，`tenon search` 可按任务、导出名和目标筛选。能力标注区分通用、原生、条件支持、仅预览和不支持。`tenon explain` 提供[最小示例](examples/quickstart.ts)、增量导出、别名、依赖和类型修正建议，`--full` 展开完整 TypeScript 声明。
+- `tenon doctor` 与 `tenon typecheck` 解析继承配置并检查游戏脚本覆盖范围、引擎类型和跳过检查的配置。类型检查输出结构化 TS 诊断。sync、check 和 doctor 可区分类型导出与运行时使用，并提示已有别名。
+- CLI 错误提供稳定的 `Code` 和 `Fix`，包括场景引用、模块循环、静态图类型错误、大小写冲突和 UUID 问题。所有命令支持 `--json`，成功写 stdout，失败写 stderr。失败对象含 `{ ok: false, code, message, fix }`，并保留检查明细或编译输出。
+- 新增 Node 测试子路径 `@inchworld/tenon/testing`，提供 `loadTenon`、`createHost`、`fakeVideo`、`memoryStore`、`createClock`、`deferred` 和 `flush`。默认只加载游戏中已同步的代码，缺文件会报错。显式传 `source: 'package'` 可加载包内驱动。sync、check 和 doctor 都会拦截游戏脚本对该子路径的导入。
+- 测试加载器读取同步清单并校验平台、预览模式、伪宿主、入口和已加载文件的摘要。虚拟时钟累计推进，按到期时间执行。游戏 AGENTS 模板补充实际脚本测试流程。存档格式、已发布 UUID 和现有运行时导出不变，无新增运行时依赖。
+
+### 从 1.5.0 升级
+
+将依赖更新到 v1.6.0 并锁定提交，按目标重新同步和检查。新增能力全为可选：游戏不接入 `tenon list/explain/doctor/typecheck` 和 `@inchworld/tenon/testing` 时行为不变。已同步游戏升级后建议运行一次 `tenon doctor <target>` 确认清单与入口。`assets/` 内继续只通过 `tenon-api.ts` 导入运行时；Node 测试放在 `tests/`。
+
 ## 1.5.0
 
 - 合并原定 1.4.1 的修复。资源加载增加超时和有限重试，阻塞的请求到期后可以重新获取。预热与批量加载可设置整体时限。性能分级支持告警冷却、变化原因和重置连续采样。

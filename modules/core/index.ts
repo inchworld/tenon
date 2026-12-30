@@ -1,3 +1,10 @@
+/**
+ * @summary 事件分发、作用域清理、计时与逆序释放。
+ * @keywords 事件 清理 定时器 作用域
+ * @limit createScope.dispose 逆序执行并聚合错误；on 返回的解绑幂等；嵌套 emit 只观察移除。
+ * @example examples/start.ts
+ * @verify 逆序清理、重复解绑不移除新订阅、定时取消。
+ */
 export type Release = () => void
 export interface Clock {
   after(ms: number, run: () => void): Release

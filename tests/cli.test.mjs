@@ -17,9 +17,12 @@ const bin = (cwd, ...args) =>
   })
 const sync = (cwd, target = 'web') => bin(cwd, 'sync', target)
 const check = (cwd, target = 'web') => bin(cwd, 'check', target)
-function fails(fn, pattern) {
+function fails(fn, pattern, code) {
   assert.throws(fn, (error) => {
     assert.match(String(error.stderr), pattern)
+    assert.match(error.stderr, /^Code: E_\w+$/m)
+    assert.match(error.stderr, /^Fix: \S/m)
+    if (code) assert(error.stderr.includes('Code: ' + code), error.stderr)
     return error.status !== 0
   })
 }
@@ -269,6 +272,9 @@ test('C | shared dependency removal, no-op and empty entry', () => {
 })
 test('D | AST errors, import boundaries, cycles, missing adapter and UUID conflicts', () => {
   const { a, api, out, source } = fixture()
+  write(a + '/assets/Tenon.meta', '{}')
+  fails(() => sync(a), /case conflict/, 'E_CASE_CONFLICT')
+  fs.unlinkSync(a + '/assets/Tenon.meta')
   write(api, entry())
   sync(a)
   const before = inventory(out)
@@ -291,23 +297,25 @@ test('D | AST errors, import boundaries, cycles, missing adapter and UUID confli
   write(api, entry())
   const core = source + '/modules/core/index.ts'
   const orig = read(core)
-  for (const [line, re] of [
-    ["import '../ads/index'", /core -> ads -> core|ads -> core -> ads/],
-    ["import '../../other'", /Forbidden/],
-    ["import 'node:fs'", /Forbidden/],
-    ["import { typo } from '../config/index'", /typo/],
-    ['wx.getSystemInfo()', /Host/],
+  for (const [line, re, code] of [
+    ["import '../ads/index'", /core -> ads -> core|ads -> core -> ads/, 'E_MODULE_CYCLE'],
+    ["import '../../other'", /Forbidden/, 'E_IMPORT_BOUNDARY'],
+    ["import 'node:fs'", /Forbidden/, 'E_IMPORT_BOUNDARY'],
+    ["import { typo } from '../config/index'", /typo/, 'E_GRAPH_TYPE'],
+    ['wx.getSystemInfo()', /Host/, 'E_HOST_ACCESS'],
   ]) {
     write(core, orig + '\n' + line)
-    fails(() => sync(a), re)
+    fails(() => sync(a), re, code)
     write(core, orig)
   }
   const driver = source + '/adapters/douyin/ads/driver.ts'
   fs.renameSync(driver, driver + '.bak.ts')
-  fails(() => sync(a, 'douyin'), /Missing douyin/)
+  fails(() => sync(a, 'douyin'), /Missing douyin/, 'E_MISSING_DRIVER')
   fs.renameSync(driver + '.bak.ts', driver)
   write(api + '.meta', read(out + '/core/index.ts.meta'))
-  fails(() => sync(a), /UUID conflict/)
+  fails(() => sync(a), /UUID conflict/, 'E_UUID')
+  write(api + '.meta', '{"uuid":"broken"}')
+  fails(() => sync(a), /invalid UUID/, 'E_UUID')
   fs.unlinkSync(api + '.meta')
   const illegal = a + '/assets/bad.ts'
   for (const line of ["import './tenon/ads/index'", "import '@inchworld/tenon'", 'tt.onShow(fn)']) {
@@ -318,7 +326,7 @@ test('D | AST errors, import boundaries, cycles, missing adapter and UUID confli
   const scene = a + '/assets/old.prefab'
   write(scene, JSON.stringify({ __type__: shortId(json(out + '/ui/view.ts.meta').uuid) }))
   write(api, entry(['core']))
-  fails(() => sync(a), /old.prefab still references/)
+  fails(() => sync(a), /old.prefab still references/, 'E_ASSET_REFERENCE')
   write(api, entry())
   fs.unlinkSync(scene)
   assert.deepEqual(inventory(out), before)
@@ -344,7 +352,7 @@ test('D | refuse modified output, recover interrupted swap, guard lock and CLI',
   assert.equal(read(out + '/partial'), 'interrupted')
   sync(a)
   assert.deepEqual(inventory(out), before)
-  fails(() => check(a, 'douyin'), /expected/)
+  fails(() => check(a, 'douyin'), /tenon sync douyin/, 'E_MANIFEST')
   fails(() => bin(a, 'sync', 'web', 'foo'), /Usage/)
   fails(() => bin(a, 'sync', 'other'), /Expected/)
   const lock = a + '/package-lock.json',

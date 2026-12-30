@@ -1,3 +1,11 @@
+/**
+ * @summary 官方云数据库直连与服务端云函数存档传输。
+ * @keywords 云存档 云存储 同步 云数据库
+ * @support web unsupported 无宿主云服务
+ * @limit 集合仅创建者可读写；写入依赖 revision 条件更新；冲突抛 SaveConflict；预览构建禁用直连；传输不可自动重试写入。
+ * @example examples/release.ts
+ * @verify 双账号隔离、首写竞争、409/冲突、schema 校验。
+ */
 import { connect, database } from './driver'
 import { invoke } from '../bridge/index'
 import { previewBuild } from '../environment/index'

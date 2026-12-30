@@ -1,3 +1,10 @@
+/**
+ * @summary 按模块/错误码聚合诊断，限速上报。
+ * @keywords 日志 诊断 错误
+ * @limit 只接受固定标识（页面/档位/版本），禁止玩家信息；默认 32 类、每分钟最多 10 次；不会自动联网。
+ * @example examples/runtime.ts
+ * @verify 聚合、限速、上下文白名单、report 异常隔离。
+ */
 export interface Diagnostic {
   readonly module: string
   readonly code: string

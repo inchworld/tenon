@@ -1,3 +1,10 @@
+/**
+ * @summary 启动里程碑与并发阶段计时。
+ * @keywords 计时 耗时 启动性能
+ * @limit 同名 mark 只记首次；reset 使未完成计时失效；相对毫秒依赖同一时钟。
+ * @example examples/runtime.ts
+ * @verify mark/read、interrupt、timing 重叠/reset。
+ */
 /** Relative scene milestones. Pass a launch timestamp in the same clock domain if available. */
 export function createStartup(now: () => number = Date.now, start = now()) {
   const marks = new Map<string, number>()

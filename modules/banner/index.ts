@@ -1,3 +1,11 @@
+/**
+ * @summary Banner 展示/隐藏与销毁。
+ * @keywords 横幅 广告
+ * @support web unsupported 无横幅广告
+ * @limit 需微信/抖音宿主；show 后销毁抛 disposed；错误回调可注销。
+ * @example examples/release.ts
+ * @verify 显隐、销毁、回调清理。
+ */
 import { create } from './driver'
 import { optional } from '../bridge/index'
 export interface Placement {

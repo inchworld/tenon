@@ -1,3 +1,10 @@
+/**
+ * @summary 订阅前后台切换并共享最近可见状态。
+ * @keywords 后台 前台 暂停 恢复
+ * @limit 新订阅立即收到当前状态；注销只移除自己的回调。
+ * @example examples/start.ts
+ * @verify 后台新建立即隐藏、重复解绑、热启动。
+ */
 import { game, Game } from 'cc'
 import { subscribe } from './driver'
 import { createScope, type Release } from '../core/index'

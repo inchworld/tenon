@@ -1,3 +1,10 @@
+/**
+ * @summary 对象复用、容量、预热、裁减与命中统计。
+ * @keywords 池 复用 对象池
+ * @limit capacity 只限制空闲对象；trim 不回收正在借出的对象。
+ * @example examples/start.ts
+ * @verify 复用/销毁计数、valid、dispose。
+ */
 /** Capacity limits idle storage only. The owner may trim idle objects under memory pressure. */
 export function createPool<T extends object>(options: {
   create(): T

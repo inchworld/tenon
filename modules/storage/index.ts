@@ -1,3 +1,10 @@
+/**
+ * @summary 版本化 JSON 存档槽、legacy 导入、单写入方 journal 与分块槽。
+ * @keywords 存档 本地保存 迁移 持久化 分块
+ * @limit 每槽一个写入方；defer 提交前 read 读持久化；writeAsync/flushAsync 不可重叠；partitions 页名稳定且整批发布。
+ * @example examples/settings.ts
+ * @verify 损坏恢复、未来版本、候选/备份/中断、迁移、跨帧、单页更新。
+ */
 import { driver, frame } from './driver'
 import { openPartitions, type PartitionSchema } from './partitions'
 export type { PartitionSchema } from './partitions'

@@ -1,3 +1,10 @@
+/**
+ * @summary 按帧调用、带时间预算与优先级的 idle 调度。
+ * @keywords 调度 分帧 空闲任务
+ * @limit 耗时任务必须自行拆小步，调度器不能抢占同步执行；run 返回 false 下一帧继续；超期任务预算为零只执行一步。
+ * @example examples/runtime.ts
+ * @verify 预算、优先级、超期、cancel(group)、onError。
+ */
 export interface IdleJob {
   /** Return false to continue in the next frame. Synchronous steps cannot be preempted. */
   run: (remainingMs: number) => boolean | void

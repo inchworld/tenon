@@ -1,3 +1,11 @@
+/**
+ * @summary 设备分级预算、连续采样升降档与内存告警。
+ * @keywords 画质 性能 低端机 内存
+ * @support web conditional 无宿主内存告警，可显式调用 pressure
+ * @limit 预算只是建议值；每窗口 sample 一次；连续 2 慢降档、连续 5 健康升档；pressureCooldownMs 仅限制升档。
+ * @example examples/optimization.ts
+ * @verify 初始分级、告警冷却、重置、dispose 解绑。
+ */
 import { watch } from './driver'
 export type QualityTier = 'low' | 'medium' | 'high'
 export type QualityReason = 'pressure' | 'slow' | 'recovered'

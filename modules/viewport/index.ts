@@ -1,3 +1,10 @@
+/**
+ * @summary 安全区/胶囊/横竖屏布局计算与绑定。
+ * @keywords 布局 安全区 屏幕 适配 刘海屏
+ * @limit 设计尺寸无效抛 RangeError；布局期间再次 resize 会重排；胶囊与安全区只采用有效矩形。
+ * @example examples/release.ts
+ * @verify 短屏长屏横竖屏、安全区胶囊、重复通知。
+ */
 import { sys, view, game, Game, Widget, type Node } from 'cc'
 import { deviceInfo, onWindowResize, type DeviceInfo } from '../device/index'
 import { createScope } from '../core/index'
